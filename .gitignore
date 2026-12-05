@@ -2,7 +2,6 @@
 node_modules/
 
 # ---- Build output ----
-dist/
 release/
 .stage/
 .astro/
@@ -14,10 +13,6 @@ release/
 .env
 .env.*
 !.env.example
-
-# ---- Generated runtimes (rebuilt by: node scripts/start.js prebuild) ----
-resources/voice-runtime/
-
 
 # ---- Python caches ----
 __pycache__/
