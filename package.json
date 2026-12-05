@@ -116,8 +116,9 @@
                                "allowToChangeInstallationDirectory":  true,
                                "createDesktopShortcut":  true,
                                "createStartMenuShortcut":  true,
-                               "shortcutName":  "Fonix"
+                               "shortcutName":  "Fonix",
+                               "differentialPackage":  false
                            },
-                  "compression":  "normal"
+                  "compression":  "store"
               }
 }

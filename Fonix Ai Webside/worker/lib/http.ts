@@ -2,6 +2,8 @@
 
 export interface Env {
   ASSETS: Fetcher;
+  /** R2 bucket holding the full installer EXEs (and anything else too big for Supabase Storage). */
+  RELEASES?: R2Bucket;
   SUPABASE_URL: string;
   SUPABASE_PUBLISHABLE_KEY: string;
   /** Comma separated allow-list. Enforced here AND by Supabase RLS (public.is_admin()). */

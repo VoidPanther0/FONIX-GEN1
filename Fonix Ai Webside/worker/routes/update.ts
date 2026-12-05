@@ -249,6 +249,31 @@ async function downloadDynamic(env: Env, url: URL): Promise<Response> {
   return new Response(upstream.body, { status: 200, headers });
 }
 
+const EXE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
+
+// Full installer EXE, served straight from the R2 bucket (no Supabase/GitHub egress limits).
+// Point a release's "Download URL" at `${origin}/dl/exe/<object-name>` once the file is
+// uploaded to R2 (see wrangler.jsonc for the upload command).
+async function downloadExe(env: Env, url: URL): Promise<Response> {
+  if (!env.RELEASES) return fail(404, 'not_found', 'R2 bucket not bound.');
+  let name = '';
+  try { name = decodeURIComponent(url.pathname.slice('/dl/exe/'.length)); } catch { /* invalid */ }
+  if (!EXE_NAME_RE.test(name)) return fail(404, 'not_found');
+  const obj = await env.RELEASES.get(name);
+  if (!obj) return fail(404, 'not_found');
+  const headers = new Headers({
+    'content-type': 'application/octet-stream',
+    'content-disposition': `attachment; filename="${name}"`,
+    'cache-control': 'public, max-age=3600',
+    'x-content-type-options': 'nosniff',
+    'accept-ranges': 'bytes',
+    ...PUBLIC_CORS,
+  });
+  if (obj.httpEtag) headers.set('etag', obj.httpEtag);
+  headers.set('content-length', String(obj.size));
+  return new Response(obj.body, { status: 200, headers });
+}
+
 export async function handleUpdate(req: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
   if (req.method !== 'GET' && req.method !== 'HEAD') return null;
@@ -257,6 +282,7 @@ export async function handleUpdate(req: Request, env: Env, url: URL): Promise<Re
   if (p === '/api/update/pubkey') return pubkey(env);
   if (p === '/api/releases') return releaseList(env);
   if (p.startsWith('/dl/dynamic/')) return downloadDynamic(env, url);
+  if (p.startsWith('/dl/exe/')) return downloadExe(env, url);
   if (p === '/staged/latest.json') {
     // The app's staged updater treats 404 as "no staged channel" and falls back to the
     // Supabase / release-page check (which the `releases` trigger keeps current).
