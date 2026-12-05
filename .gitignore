@@ -29,7 +29,3 @@ Thumbs.db
 desktop.ini
 *.tmp
 .vscode/
-.idea/
-
-# ---- Local tool settings ----
-.claude/settings.local.json
