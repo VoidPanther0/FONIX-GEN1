@@ -17,7 +17,6 @@ release/
 
 # ---- Generated runtimes (rebuilt by: node scripts/start.js prebuild) ----
 resources/voice-runtime/
-resources/computer-runtime/
 
 
 # ---- Python caches ----
