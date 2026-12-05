@@ -257,7 +257,7 @@ export default function SubscriptionLicense({ email, playClick, onManageKeys }) 
             </div>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
+        <div className="flex flex-wrap items-center gap-x-8 gap-y-2 pt-1">
           <button type="button" className={LINK} onClick={() => (click(), openLink(req.mailto))}>
             Request a key
           </button>

@@ -210,7 +210,13 @@ function createLocalApi({ userDataDir } = {}) {
 
     if (pathname === '/payment-config') {
       fetchPaymentConfig().then((config) => {
-        json(res, 200, config ? { success: true, config, ...config } : { success: true, config: {} });
+        // The Worker's public config has no website address, but the renderer
+        // needs one for "Get key" / pricing links. Add this build's website
+        // base (unless the server already supplied an https site URL).
+        const merged = config && typeof config === 'object' ? { ...config } : {};
+        const site = typeof merged.siteUrl === 'string' ? merged.siteUrl.trim().replace(/\/+$/, '') : '';
+        merged.siteUrl = /^https:\/\//i.test(site) ? site : getApiBase();
+        json(res, 200, { success: true, config: merged, ...merged });
       });
       return true;
     }
@@ -232,11 +238,11 @@ function createLocalApi({ userDataDir } = {}) {
     }
 
     // Links the UI opens in the browser (terms, refunds, billing, checkout,
-    // cloud, download, installer). They redirect to your own website so the
-    // website backend handles plans, billing and pages. The full URL (path +
-    // query string, e.g. ?from=app&email=...) is preserved.
+    // cloud, pricing, download, installer). They redirect to your own website
+    // so the website backend handles plans, billing and pages. The full URL
+    // (path + query string, e.g. ?from=app&email=...) is preserved.
     const WEBSITE_URL = getApiBase();
-    const websitePaths = ['/terms', '/refund', '/changelog', '/account', '/checkout', '/cloud', '/app', '/download', '/installer'];
+    const websitePaths = ['/terms', '/refund', '/changelog', '/account', '/checkout', '/cloud', '/pricing', '/app', '/download', '/installer'];
     if (websitePaths.includes(pathname)) {
       res.writeHead(302, { Location: WEBSITE_URL + req.url, 'Cache-Control': 'no-store' });
       res.end();

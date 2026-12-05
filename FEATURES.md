@@ -508,7 +508,7 @@
 <a id="sachin-services-local-api-js"></a>
 ### `Stonic/services/local-api.js`
 - Exports `createLocalApi`, `getApiBase`, `workerRequest`. `getApiBase()` is the one website/Worker address (default production site, override with env `STONIC_API_BASE`).
-- `/balance`, `/v1/chat/completions`, `/v1/device-keys`, `/extra-usage`, `/feedback`, `/payment-config` forward to the Worker with the signed-in token; no token or any error = no cloud (fail closed, BYOK).
+- `/balance`, `/v1/chat/completions`, `/v1/device-keys`, `/extra-usage`, `/feedback`, `/payment-config` forward to the Worker with the signed-in token; no token or any error = no cloud (fail closed, BYOK). `/payment-config` also returns `siteUrl` (the website base) so the UI's "Get key" link opens the real website, and `/terms`, `/refund`, `/changelog`, `/account`, `/checkout`, `/cloud`, `/pricing`, `/app`, `/download`, `/installer` 302-redirect to that website.
 - Worker routes `/api/me/balance` and the `/v1/*` cloud AI routes do not exist yet (see server notes).
 
 <a id="sachin-services-login-result-page-js"></a>
