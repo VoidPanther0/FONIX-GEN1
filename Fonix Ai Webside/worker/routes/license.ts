@@ -1,6 +1,8 @@
 // /api/license/*  — one license key, one device, fully server-side.
 //   POST /api/license/activate   { key, deviceId, deviceName }   -> rpc activate_license
 //   GET  /api/license/status?deviceId=...                         -> rpc license_status
+//   GET  /api/license/request                                     -> rpc license_request_status
+//   POST /api/license/request    { deviceId, note }              -> rpc request_license
 // Auth: Authorization: Bearer <Supabase access token> (desktop app) or the site cookie session
 // (cookie POSTs also need a same-site Origin). The RPCs run with the user's own JWT; the key is
 // never logged, stored or echoed back.
@@ -43,6 +45,51 @@ export interface LicenseState {
   expired: boolean;
 }
 
+export interface LicenseRequestState {
+  available: boolean; // false when the RPC is not deployed yet
+  canRequest: boolean;
+  lastRequestAt: string | null;
+  nextRequestAt: string | null;
+  cooldownDays: number;
+  durationDays: number;
+  hasActiveLicense: boolean;
+  licenseExpiresAt: string | null;
+}
+
+/** The account dashboard only offers 3-day keys and one request per 3 days. */
+export const LICENSE_REQUEST_DAYS = 3;
+
+export const REQUEST_MESSAGES: Record<string, string> = {
+  ok: 'Your 3-day license request has been recorded.',
+  cooldown: 'You already sent a request. You can send a new request after 3 days.',
+  active_license: 'Your license is still active. You can request a new key after it expires.',
+  bad_device: 'Paste your Device ID from Fonix → Settings → Subscription → Copy device ID.',
+  not_signed_in: 'Sign in required.',
+};
+
+async function licenseRequestStatus(env: Env, token: string): Promise<LicenseRequestState | null> {
+  const r = await rest(env, 'rpc/license_request_status', { method: 'POST', token, body: {} });
+  if (r.status === 404) {
+    return {
+      available: false, canRequest: false, lastRequestAt: null, nextRequestAt: null,
+      cooldownDays: LICENSE_REQUEST_DAYS, durationDays: LICENSE_REQUEST_DAYS, hasActiveLicense: false, licenseExpiresAt: null,
+    };
+  }
+  if (!r.ok) return null;
+  const o = firstObj(r.data);
+  if (!o) return null;
+  return {
+    available: true,
+    canRequest: o.can_request === true,
+    lastRequestAt: typeof o.last_request_at === 'string' ? o.last_request_at : null,
+    nextRequestAt: typeof o.next_request_at === 'string' ? o.next_request_at : null,
+    cooldownDays: typeof o.cooldown_days === 'number' ? o.cooldown_days : LICENSE_REQUEST_DAYS,
+    durationDays: typeof o.duration_days === 'number' ? o.duration_days : LICENSE_REQUEST_DAYS,
+    hasActiveLicense: o.has_active_license === true,
+    licenseExpiresAt: typeof o.license_expires_at === 'string' ? o.license_expires_at : null,
+  };
+}
+
 export async function licenseStatus(env: Env, token: string, deviceId: string): Promise<LicenseState | null> {
   const r = await rest(env, 'rpc/license_status', { method: 'POST', token, body: { p_device_id: deviceId } });
   if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
@@ -78,10 +125,68 @@ const done = (res: Response, s: Session) => {
 
 export async function handleLicense(req: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
-  if (p !== '/api/license/activate' && p !== '/api/license/status') return null;
+  if (p !== '/api/license/activate' && p !== '/api/license/status' && p !== '/api/license/request') return null;
   const a = await authenticate(req, env, url);
   if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
   const { s } = a;
+
+  if (p === '/api/license/request') {
+    if (req.method === 'GET') {
+      const st = await licenseRequestStatus(env, s.token);
+      if (!st) return done(fail(502, 'license_unavailable', 'Could not check your request status right now.'), s);
+      if (!st.available) return done(fail(503, 'license_unavailable', 'License requests are not set up yet.'), s);
+      return done(json({
+        ok: true,
+        canRequest: st.canRequest,
+        lastRequestAt: st.lastRequestAt,
+        nextRequestAt: st.nextRequestAt,
+        cooldownDays: st.cooldownDays,
+        durationDays: st.durationDays,
+        hasActiveLicense: st.hasActiveLicense,
+        licenseExpiresAt: st.licenseExpiresAt,
+      }), s);
+    }
+    if (req.method !== 'POST') return done(fail(405, 'method_not_allowed'), s);
+    if (a.viaCookie && !isSameSiteRequest(req, url)) return done(fail(403, 'bad_origin', 'Cross-site request blocked.'), s);
+    if (rateLimited(`licreq:${s.user.id}`, 6, 10 * 60_000) || rateLimited(`licreq-ip:${clientIp(req)}`, 20, 10 * 60_000)) {
+      return done(json({ ok: false, code: 'too_many_attempts', message: 'Too many attempts. Please wait a few minutes and try again.' }, 429), s);
+    }
+    const b = await readJson<Obj>(req, 8 * 1024);
+    const deviceId = typeof b?.deviceId === 'string' ? b.deviceId.trim() : '';
+    // eslint-disable-next-line no-control-regex
+    const note = (typeof b?.note === 'string' ? b.note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() : '').slice(0, 600);
+    if (!DEVICE_RE.test(deviceId)) return done(json({ ok: false, code: 'bad_device', message: REQUEST_MESSAGES.bad_device }, 400), s);
+
+    const r = await rest(env, 'rpc/request_license', {
+      method: 'POST', token: s.token, body: { p_device_id: deviceId, p_note: note || null },
+    });
+    if (r.status === 404) return done(fail(503, 'license_unavailable', 'License requests are not set up yet.'), s);
+    const o = firstObj(r.data);
+    if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not save your request right now. Try again shortly.'), s);
+    const code = typeof o.code === 'string' ? o.code : o.ok === true ? 'ok' : 'unknown';
+    if (o.ok === true) {
+      return done(json({
+        ok: true, code: 'ok', message: REQUEST_MESSAGES.ok,
+        durationDays: typeof o.duration_days === 'number' ? o.duration_days : LICENSE_REQUEST_DAYS,
+        nextRequestAt: typeof o.next_request_at === 'string' ? o.next_request_at : null,
+      }), s);
+    }
+    if (code === 'cooldown') {
+      return done(json({
+        ok: false, code, message: REQUEST_MESSAGES.cooldown,
+        nextRequestAt: typeof o.next_request_at === 'string' ? o.next_request_at : null,
+      }, 429), s);
+    }
+    if (code === 'active_license') {
+      return done(json({
+        ok: false, code, message: REQUEST_MESSAGES.active_license,
+        expiresAt: typeof o.expires_at === 'string' ? o.expires_at : null,
+      }, 409), s);
+    }
+    if (code === 'not_signed_in') return done(fail(401, 'not_signed_in', REQUEST_MESSAGES.not_signed_in), s);
+    if (code === 'bad_device') return done(json({ ok: false, code, message: REQUEST_MESSAGES.bad_device }, 400), s);
+    return done(json({ ok: false, code, message: REQUEST_MESSAGES[code] || 'This request could not be saved.' }, 400), s);
+  }
 
   if (p === '/api/license/status') {
     if (req.method !== 'GET') return done(fail(405, 'method_not_allowed'), s);

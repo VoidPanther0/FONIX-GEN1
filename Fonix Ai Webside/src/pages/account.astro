@@ -35,20 +35,42 @@ import '../styles/app.css';
           </dl>
           <p class="small muted">One key = one Google account = one device. To move to a new PC, ask support to reset the device. The owner can do this for you.</p>
         </div>
-        <p class="small muted" id="lic-none" hidden>No license is linked to this account yet. Request a key below, then activate it in the Fonix app (Settings → Subscription).</p>
-        <p class="small muted">Keys are activated inside the Fonix desktop app, not on this website. This card only shows your status.</p>
+        <p class="small muted" id="lic-none" hidden>No license is linked to this account yet. Request a key below, then activate it on this page.</p>
         <p class="small"><button class="link" type="button" id="refresh">Refresh</button> <span class="muted" id="checked"></span></p>
       </section>
 
+      <section class="glass-card app-card" id="activate" aria-labelledby="act-h">
+        <h2 id="act-h">Activate a license key</h2>
+        <p class="app-sub" style="margin-bottom:1.2rem;">Paste the key you received and the Device ID from Fonix → Settings → Subscription. The key is bound to that PC.</p>
+        <form id="act-form" autocomplete="off">
+          <div class="field">
+            <label for="act-key">License key</label>
+            <input class="input mono" id="act-key" placeholder="FNX-XXXX-XXXX-XXXX-XXXX" maxlength="24" spellcheck="false" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="act-dev">Device ID</label>
+            <input class="input mono" id="act-dev" maxlength="128" spellcheck="false" autocomplete="off" required aria-describedby="act-dev-help" />
+            <small id="act-dev-help">Open Fonix → Settings → Subscription → Copy device ID</small>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-primary" type="submit" id="act-btn">Activate</button>
+          </div>
+          <p class="msg msg-ok" id="act-ok" role="status" style="margin-top:1rem;"></p>
+          <p class="msg msg-err" id="act-err" role="alert" style="margin-top:1rem;"></p>
+        </form>
+      </section>
+
       <section class="glass-card app-card" id="request" aria-labelledby="req-h">
-        <h2 id="req-h">Request a license key</h2>
-        <p class="app-sub" style="margin-bottom:1.2rem;">There is no online checkout yet. Tell us which plan you want and your Device ID; we arrange payment and send you a key bound to your PC.</p>
+        <div class="lic-top">
+          <h2 id="req-h">Request a 3-day license key</h2>
+          <span class="chip chip-none" id="req-chip" role="status">Checking…</span>
+        </div>
+        <p class="app-sub" style="margin-bottom:1.2rem;">Every request is for a <strong>3-day license</strong>. After the 3 days are over, you can send a new request. Tell us your Device ID and we send a key bound to your PC.</p>
+        <p class="req-gate" id="req-gate" role="status" hidden></p>
         <form id="req-form" autocomplete="off">
-          <fieldset class="plan-pick">
+          <fieldset class="plan-pick plan-one">
             <legend>Plan</legend>
-            <label><input type="radio" name="plan" value="Monthly (30 days)" /> <span><strong>Monthly</strong><small>30 days</small></span></label>
-            <label><input type="radio" name="plan" value="Yearly (365 days)" checked /> <span><strong>Yearly</strong><small>365 days</small></span></label>
-            <label><input type="radio" name="plan" value="Lifetime" /> <span><strong>Lifetime</strong><small>never expires</small></span></label>
+            <label><input type="radio" name="plan" value="3-Day License (3 days)" checked /> <span><strong>3-Day License</strong><small>3 days from activation</small></span></label>
           </fieldset>
           <div class="field">
             <label for="dev">Device ID</label>
@@ -60,8 +82,8 @@ import '../styles/app.css';
             <textarea class="textarea" id="note" rows="3" maxlength="600"></textarea>
           </div>
           <div class="row-actions">
-            <button class="btn btn-primary" type="submit">Send request</button>
-            <button class="btn btn-ghost" type="button" id="copy">Copy request message</button>
+            <button class="btn btn-primary" type="submit" id="req-send" disabled>Send request</button>
+            <button class="btn btn-ghost" type="button" id="copy" disabled>Copy request message</button>
           </div>
           <p class="msg msg-ok" id="req-ok" role="status" style="margin-top:1rem;"></p>
           <p class="msg msg-err" id="req-err" role="alert" style="margin-top:1rem;"></p>
@@ -82,6 +104,10 @@ import '../styles/app.css';
   let userEmail = '';
   let userName = '';
   const fmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  const DEVICE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/;
+  const KEY_RE = /^FNX(-[A-Z0-9]{4}){4}$/;
+  const savedDevice = (): string => { try { return localStorage.getItem('fonix.deviceId') || ''; } catch { return ''; } };
+  const saveDevice = (v: string) => { try { if (v) localStorage.setItem('fonix.deviceId', v); } catch {} };
 
   async function load() {
     const res = await fetch('/api/me', { credentials: 'same-origin' });
@@ -107,9 +133,10 @@ import '../styles/app.css';
     c.textContent = text;
   }
 
-  async function loadLicense() {
+  async function loadLicense(deviceId = savedDevice()) {
     $('checked').textContent = '';
-    const res = await fetch('/api/license/status', { credentials: 'same-origin' });
+    const q = deviceId ? '?deviceId=' + encodeURIComponent(deviceId) : '';
+    const res = await fetch('/api/license/status' + q, { credentials: 'same-origin' });
     const d = await res.json().catch(() => null);
     $('lic-details').hidden = true; $('lic-none').hidden = true;
     if (!d || !d.ok) {
@@ -125,7 +152,7 @@ import '../styles/app.css';
     const lifetime = d.lifetime === true || (d.active && !d.expired && !d.expiresAt);
     $('lic-details').hidden = false;
     $('hint').textContent = d.licenseKey || d.keyHint || '—';
-    $('device').textContent = d.deviceName || (d.bound ? 'This device' : '—');
+    $('device').textContent = d.deviceName || (d.deviceMatch ? 'This device' : '—');
     if (d.expired) {
       setChip('expired', 'Expired');
       $('lic-plan').textContent = plan + ' license';
@@ -157,7 +184,7 @@ import '../styles/app.css';
     const plan = (f.querySelector('input[name=plan]:checked') as HTMLInputElement)?.value || '';
     const dev = ($('dev') as HTMLInputElement).value.trim();
     const note = ($('note') as HTMLTextAreaElement).value.trim();
-    return ['Hello, I would like a Fonix license key.', '', 'Plan: ' + plan, 'Device ID: ' + dev, 'Account: ' + userEmail + (userName ? ' (' + userName + ')' : ''), note ? 'Note: ' + note : ''].filter((l, i, a) => l !== '' || i < 2 || a[i - 1] !== '').join('\n');
+    return ['Hello, I would like a Fonix 3-day license key.', '', 'Plan: ' + plan, 'Device ID: ' + dev, 'Account: ' + userEmail + (userName ? ' (' + userName + ')' : ''), note ? 'Note: ' + note : ''].filter((l, i, a) => l !== '' || i < 2 || a[i - 1] !== '').join('\n');
   }
   function valid(): boolean {
     const dev = ($('dev') as HTMLInputElement).value.trim();
@@ -165,19 +192,133 @@ import '../styles/app.css';
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/.test(dev)) { $('req-err').textContent = 'Paste your Device ID from Fonix → Settings → Subscription → Copy device ID.'; ($('dev') as HTMLInputElement).focus(); return false; }
     return true;
   }
-  $('req-form').addEventListener('submit', (ev) => {
+  function setRequestChip(kind: 'active' | 'none', text: string) {
+    const c = $('req-chip');
+    c.className = 'chip chip-' + kind;
+    c.textContent = text;
+  }
+  function setRequestAllowed(allowed: boolean, text: string, kind: 'ok' | 'warn') {
+    const gate = $('req-gate');
+    gate.hidden = false;
+    gate.className = 'req-gate req-gate-' + kind;
+    gate.textContent = text;
+    ($('req-send') as HTMLButtonElement).disabled = !allowed;
+    ($('copy') as HTMLButtonElement).disabled = !allowed;
+  }
+  async function loadRequest() {
+    setRequestChip('none', 'Checking…');
+    $('req-gate').hidden = true;
+    try {
+      const res = await fetch('/api/license/request', { credentials: 'same-origin' });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || !d || !d.ok) {
+        // Tracking is unavailable: keep the email fallback usable.
+        setRequestChip('none', 'Ready');
+        setRequestAllowed(true, 'Request tracking is unavailable right now, but you can still send the request to support.', 'warn');
+        return;
+      }
+      if (d.canRequest === true) {
+        setRequestChip('active', 'Ready');
+        setRequestAllowed(true, 'You can send a request now. After sending, a new request opens again in 3 days.', 'ok');
+        return;
+      }
+      if (d.hasActiveLicense) {
+        setRequestChip('active', 'Active');
+        setRequestAllowed(false, d.licenseExpiresAt
+          ? 'Your license is active until ' + fmt(d.licenseExpiresAt) + '. You can request a new 3-day license after it ends.'
+          : 'Your license is active and does not expire. No new request is needed.', 'warn');
+        return;
+      }
+      if (typeof d.nextRequestAt === 'string' && d.nextRequestAt) {
+        const ms = new Date(d.nextRequestAt).getTime() - Date.now();
+        const days = Math.max(1, Math.ceil(ms / 86400000));
+        setRequestChip('none', 'Wait');
+        setRequestAllowed(false, 'You already sent a request. You can send a new one on ' + fmt(d.nextRequestAt) + ' (' + days + ' day' + (days === 1 ? '' : 's') + ' left).', 'warn');
+        return;
+      }
+      setRequestChip('none', 'Unavailable');
+      setRequestAllowed(false, 'You cannot send a request right now. Please contact support.', 'warn');
+    } catch {
+      setRequestChip('none', 'Ready');
+      setRequestAllowed(true, 'Could not check your request status. You can still send the request to support.', 'warn');
+    }
+  }
+  $('req-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (!valid()) return;
-    const plan = (document.querySelector('input[name=plan]:checked') as HTMLInputElement).value;
-    location.href = 'mailto:' + supportEmail + '?subject=' + encodeURIComponent('Fonix license key request: ' + plan) + '&body=' + encodeURIComponent(message());
-    $('req-ok').textContent = 'Your email app should open with the request ready to send. If it does not, use "Copy request message" and send it to ' + supportEmail + '.';
+    const send = $('req-send') as HTMLButtonElement;
+    send.disabled = true;
+    send.textContent = 'Sending…';
+    $('req-ok').textContent = ''; $('req-err').textContent = '';
+    try {
+      const res = await fetch('/api/license/request', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: ($('dev') as HTMLInputElement).value.trim(),
+          note: ($('note') as HTMLTextAreaElement).value.trim(),
+        }),
+      });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || !d || !d.ok) {
+        $('req-err').textContent = (d && d.message) || 'Could not send your request. Please try again.';
+        await loadRequest();
+        return;
+      }
+      const next = typeof d.nextRequestAt === 'string' ? ' You can request again after ' + fmt(d.nextRequestAt) + '.' : '';
+      $('req-ok').textContent = 'Request sent. It is recorded for support; your email app should open with the message ready to send.' + next;
+      location.href = 'mailto:' + supportEmail + '?subject=' + encodeURIComponent('Fonix 3-day license request') + '&body=' + encodeURIComponent(message());
+      await loadRequest();
+    } catch {
+      $('req-err').textContent = 'Network error. Please try again.';
+      await loadRequest();
+    } finally {
+      send.textContent = 'Send request';
+    }
   });
   $('copy').addEventListener('click', async () => {
     if (!valid()) return;
     try { await navigator.clipboard.writeText(message()); $('req-ok').textContent = 'Copied. Send it to ' + supportEmail + '.'; }
     catch { $('req-err').textContent = 'Could not copy. Select the text and copy it manually.'; }
   });
-  $('refresh').addEventListener('click', () => { loadLicense().catch(() => {}); });
+  for (const id of ['dev', 'act-dev']) {
+    const el = $(id) as HTMLInputElement;
+    if (!el.value) el.value = savedDevice();
+    el.addEventListener('input', () => saveDevice(el.value.trim()));
+  }
+  $('act-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const key = ($('act-key') as HTMLInputElement).value.trim().toUpperCase();
+    const deviceId = ($('act-dev') as HTMLInputElement).value.trim();
+    $('act-ok').textContent = ''; $('act-err').textContent = '';
+    if (!KEY_RE.test(key)) { $('act-err').textContent = 'Keys look like FNX-XXXX-XXXX-XXXX-XXXX.'; ($('act-key') as HTMLInputElement).focus(); return; }
+    if (!DEVICE_RE.test(deviceId)) { $('act-err').textContent = 'Paste your Device ID from Fonix → Settings → Subscription → Copy device ID.'; ($('act-dev') as HTMLInputElement).focus(); return; }
+    const btn = $('act-btn') as HTMLButtonElement;
+    btn.disabled = true; btn.textContent = 'Activating…';
+    try {
+      const res = await fetch('/api/license/activate', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key, deviceId }),
+      });
+      const d = await res.json().catch(() => null);
+      if (d && d.ok) {
+        saveDevice(deviceId);
+        $('act-ok').textContent = d.message || 'License activated on this device.';
+        ($('act-key') as HTMLInputElement).value = '';
+        await loadLicense(deviceId);
+        await loadRequest();
+        $('lic-h').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        $('act-err').textContent = (d && d.message) || 'This key could not be activated.';
+      }
+    } catch {
+      $('act-err').textContent = 'Network error. Check your connection and try again.';
+    } finally {
+      btn.disabled = false; btn.textContent = 'Activate';
+    }
+  });
+  $('refresh').addEventListener('click', () => { loadLicense().catch(() => {}); loadRequest().catch(() => {}); });
   $('signout').addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     try { sessionStorage.removeItem('fonix-nav-user'); } catch {}
@@ -185,6 +326,7 @@ import '../styles/app.css';
   });
   fetch('/api/config/public').then((r) => r.json()).then((d) => { if (d && typeof d.supportEmail === 'string' && d.supportEmail) supportEmail = d.supportEmail; }).catch(() => {});
   loadLicense().catch(() => { setChip('none', 'Unavailable'); });
+  loadRequest().catch(() => {});
   load().catch(() => { $('err').textContent = 'Network error.'; });
 </script>
 
@@ -218,6 +360,10 @@ import '../styles/app.css';
   .plan-pick label:focus-within { outline: 2px solid rgba(34,211,238,.6); outline-offset: 2px; }
   .plan-pick small { display: block; color: #9ca3af; font-size: .75rem; }
   .plan-pick strong { font-weight: 600; }
+  .plan-pick.plan-one { grid-template-columns: 1fr; }
+  .req-gate { font-size: .88rem; line-height: 1.55; padding: .8rem 1rem; border-radius: .85rem; margin: 0 0 1.1rem; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); color: #d1d5db; }
+  .req-gate-ok { background: rgba(52,211,153,.08); border-color: rgba(52,211,153,.28); color: #a7f3d0; }
+  .req-gate-warn { background: rgba(252,211,77,.08); border-color: rgba(252,211,77,.28); color: #fde68a; }
   .acct-foot { justify-content: center; }
   #request { scroll-margin-top: 6rem; }
   @media (max-width: 640px) { .kv, .plan-pick { grid-template-columns: 1fr; } .acct-head { padding: 1rem; } }

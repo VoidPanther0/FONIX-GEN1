@@ -118685,7 +118685,7 @@ function LX() {
 }
 const eKe = (x, t) => (x && Bg(x)?.[tZ(147)][t]) || "",
   tKe = "stonic_gen3",
-  xKe = "1.0.2",
+  xKe = "1.0.3",
   nKe = "Fonix AI - Your advanced desktop assistant.",
   aKe = "Fonix AI",
   sKe = "electron/main.js",
@@ -118859,7 +118859,7 @@ function qT(x, t) {
 })(CX, 398176);
 const $T = [
     {
-      version: "1.0.2",
+      version: "1.0.3",
       features: [
         {
           label: wt(312),
@@ -141076,11 +141076,6 @@ const C_s$e = ({
                     icon: C_jS,
                   },
                   {
-                    id: i(392),
-                    label: "Tutorials",
-                    icon: C_hd,
-                  },
-                  {
                     id: i(460),
                     label: i(536),
                     icon: C_zS,
@@ -141284,82 +141279,6 @@ const C_s$e = ({
                 )}
                 {ee === i(460) && (
                   <Tqe email={F} openExternalLink={Qe} playClick={Ze} />
-                )}
-                {ee === "demo_video" && (
-                  <div className={i(307)}>
-                    <div className="p-8 rounded-[2rem] border border-white/5 bg-white/[0.015] shadow-inner space-y-6">
-                      {Be[i(326)] > 0 && (
-                        <div>
-                          <h4 className={i(511)}>{i(472)}</h4>
-                          <div className={i(498)}>
-                            <Sqe playClick={Ze} />
-                            {Be[i(500)]((ke) => (
-                              <button
-                                key={ke[i(542)]}
-                                onClick={() => Qe(ke[i(542)])}
-                                className="w-full flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-2xl bg-black/20 hover:bg-white/[0.03] border border-white/5 transition-all text-left group gap-4"
-                              >
-                                <div className="flex items-center gap-4">
-                                  <div className={i(363)}>
-                                    <C_ose size={24} />
-                                  </div>
-                                  <div>
-                                    <h5 className={i(506)}>{ke[i(477)]}</h5>
-                                    <p className={i(419)}>{i(552)}</p>
-                                  </div>
-                                </div>
-                                <div className={i(373)}>
-                                  {i(439)}
-                                  <C_ra size={17} />
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {s && (
-                        <div className="p-6 rounded-2xl bg-white/[0.02] border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-                          <div>
-                            <h4 className="text-[18px] font-semibold text-white">
-                              {i(308)}
-                            </h4>
-                            <p className={i(546)}>{i(396)}</p>
-                          </div>
-                          <button
-                            onClick={() => {
-                              (Ze(), s());
-                            }}
-                            className={i(341)}
-                          >
-                            {i(310)}
-                          </button>
-                        </div>
-                      )}
-                      {c && G0 && (
-                        <div data-tour="whats-new-replay" className={i(304)}>
-                          <div>
-                            <h4 className={i(522)}>
-                              {i(549)}
-                              {G0.version}
-                            </h4>
-                            <p className="text-[15px] text-white/65 max-w-sm mt-1">
-                              {G0[i(393)]
-                                .map((ke) => ke[i(523)])
-                                [i(383)](i(374))}
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => {
-                              (Ze(), c());
-                            }}
-                            className="px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/85 text-[16px] font-medium transition-all active:scale-95 shrink-0"
-                          >
-                            {i(479)}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
                 )}
                 {ee === "whatsapp" && (
                   <div className={i(307)}>
@@ -151256,23 +151175,6 @@ const IJ = [
           >
             <C_zS size={Ph} strokeWidth={2} className={Kh} />
             {!f(s(504)) && s(519)}
-          </button>
-          <button
-            onClick={c(() => pg(s(517), s(d ? 469 : 515)))}
-            data-tour="explore"
-            disabled={o}
-            title={d ? s(478) + d[s(490)] + s(477) : s(500)}
-            className={zh + " relative"}
-          >
-            <C_xse size={Ph} strokeWidth={2} className={Kh} />
-            {!f(s(482)) && "Explore"}
-            {d && (
-              <span
-                data-tour="whats-new-dot"
-                aria-label={s(522)}
-                className={s(494)}
-              />
-            )}
           </button>
         </div>
         <div
@@ -181271,14 +181173,6 @@ function Fae({
           onClose={() => R(!1)}
           userProfile={T}
           handleUpdateProfile={m0}
-          onStartTour={() => {
-            const Ye = a;
-            (R(!1), setTimeout(() => pg(Ye(138)), 250));
-          }}
-          onStartWhatsNew={() => {
-            const Ye = a;
-            (R(!1), setTimeout(() => pg(Ye(138), Ye(188)), 250));
-          }}
         />
         <C_h$e
           isOpen={ns}
