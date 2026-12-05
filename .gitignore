@@ -18,8 +18,7 @@ release/
 # ---- Generated runtimes (rebuilt by: node scripts/start.js prebuild) ----
 resources/voice-runtime/
 resources/computer-runtime/
-resources/python-embedded/Lib/
-resources/python-embedded/python311._pth
+
 
 # ---- Python caches ----
 __pycache__/
