@@ -119,6 +119,6 @@
                                "shortcutName":  "Fonix",
                                "differentialPackage":  false
                            },
-                  "compression":  "store"
+                  "compression":  "normal"
               }
 }
