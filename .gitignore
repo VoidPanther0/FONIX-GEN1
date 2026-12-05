@@ -3,29 +3,8 @@ node_modules/
 
 # ---- Build output ----
 release/
-.stage/
-.astro/
-.wrangler/
-*.tsbuildinfo
-*.map
 
 # ---- Secrets / local config ----
 .env
 .env.*
 !.env.example
-
-# ---- Python caches ----
-__pycache__/
-*.pyc
-*.pyo
-.venv/
-
-
-# ---- Logs / temp / OS / editor ----
-*.log
-npm-debug.log*
-.DS_Store
-Thumbs.db
-desktop.ini
-*.tmp
-.vscode/
