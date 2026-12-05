@@ -1,1 +1,5 @@
-﻿
+﻿node_modules
+release
+.env
+.env.*
+!.env.example
