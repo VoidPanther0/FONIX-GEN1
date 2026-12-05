@@ -124,7 +124,7 @@ import '../styles/app.css';
     const plan = d.plan ? String(d.plan).charAt(0).toUpperCase() + String(d.plan).slice(1) : 'Fonix';
     const lifetime = d.lifetime === true || (d.active && !d.expired && !d.expiresAt);
     $('lic-details').hidden = false;
-    $('hint').textContent = d.keyHint || '—';
+    $('hint').textContent = d.licenseKey || d.keyHint || '—';
     $('device').textContent = d.deviceName || (d.bound ? 'This device' : '—');
     if (d.expired) {
       setChip('expired', 'Expired');

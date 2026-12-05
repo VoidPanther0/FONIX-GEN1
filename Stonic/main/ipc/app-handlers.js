@@ -537,7 +537,8 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     if (!r.ok || !d) return base;
     return {
       success: true, active: d.active === true, deviceMatch: d.deviceMatch === true,
-      plan: d.plan || null, keyHint: d.keyHint || null, deviceId, deviceName: d.deviceName || deviceName,
+      plan: d.plan || null, keyHint: d.keyHint || null, licenseKey: typeof d.licenseKey === 'string' ? d.licenseKey : null,
+      deviceId, deviceName: d.deviceName || deviceName,
       device: { id: deviceId, name: d.deviceName || deviceName },
     };
   });

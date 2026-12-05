@@ -35,6 +35,7 @@ export interface LicenseState {
   plan: string | null;
   deviceMatch: boolean;
   keyHint: string | null;
+  keyValue: string | null;
   deviceName: string | null;
   expiresAt: string | null;
   daysLeft: number | null;
@@ -44,7 +45,7 @@ export interface LicenseState {
 
 export async function licenseStatus(env: Env, token: string, deviceId: string): Promise<LicenseState | null> {
   const r = await rest(env, 'rpc/license_status', { method: 'POST', token, body: { p_device_id: deviceId } });
-  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
+  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
   if (!r.ok) return null;
   const o = firstObj(r.data) ?? {};
   return {
@@ -53,6 +54,7 @@ export async function licenseStatus(env: Env, token: string, deviceId: string): 
     plan: typeof o.plan === 'string' ? o.plan : null,
     deviceMatch: o.device_match === true,
     keyHint: typeof o.key_hint === 'string' ? o.key_hint : null,
+    keyValue: typeof o.key_value === 'string' ? o.key_value : null,
     deviceName: typeof o.device_name === 'string' ? o.device_name : null,
     expiresAt: typeof o.expires_at === 'string' ? o.expires_at : null,
     daysLeft: typeof o.days_left === 'number' ? o.days_left : null,
@@ -89,7 +91,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
     if (!st) return done(fail(502, 'license_unavailable', 'Could not check your license right now.'), s);
     if (!st.available) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
     return done(json({
-      ok: true, active: st.active, plan: st.plan, deviceMatch: st.deviceMatch, keyHint: st.keyHint, deviceName: st.deviceName,
+      ok: true, active: st.active, plan: st.plan, deviceMatch: st.deviceMatch, keyHint: st.keyHint, licenseKey: st.keyValue, deviceName: st.deviceName,
       expiresAt: st.expiresAt, daysLeft: st.daysLeft, durationDays: st.durationDays, expired: st.expired,
       lifetime: st.active && !st.expired && (st.plan === 'lifetime' || !st.expiresAt),
       bound: Boolean(st.keyHint) && st.deviceMatch,

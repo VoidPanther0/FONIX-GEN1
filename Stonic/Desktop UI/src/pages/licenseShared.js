@@ -64,6 +64,7 @@ export function normalizeLicense(r) {
     planName: planName(code) || (o.active ? "Fonix" : ""),
     lifetime,
     hint: str(o.keyHint),
+    key: str(o.licenseKey || o.license_key),
     device: o.device && typeof o.device === "object" ? { id: str(o.device.id), name: str(o.device.name) } : null,
     expiresAt: Number.isFinite(t) ? new Date(t) : null,
     days,
