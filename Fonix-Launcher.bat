@@ -65,6 +65,11 @@ call npm --prefix "Stonic\Desktop UI" install
 if errorlevel 1 goto install_fail
 
 echo.
+echo [INFO] Verifying Electron binary...
+call :ensure_electron
+if errorlevel 1 goto install_fail
+
+echo.
 echo [3/5] Building UI...
 call npm run build:ui
 if errorlevel 1 goto install_fail
@@ -98,11 +103,22 @@ pause
 if "%~1"=="return" exit /b 1
 goto menu
 
+:ensure_electron
+rem Make sure Electron's binary is present; repair it if not.
+if exist "node_modules\electron\dist\electron.exe" if exist "node_modules\electron\path.txt" exit /b 0
+echo [INFO] Electron binary missing. Repairing...
+call node scripts\ensure-electron.js
+if errorlevel 1 (
+  echo [ERROR] Could not install Electron. Run Install first or reinstall electron.
+  exit /b 1
+)
+exit /b 0
+
 :run
 call :check_node
 if errorlevel 1 goto menu
-if not exist "node_modules\electron\dist\electron.exe" (
-  echo [ERROR] Dependencies missing. Run Install first.
+call :ensure_electron
+if errorlevel 1 (
   pause
   goto menu
 )
