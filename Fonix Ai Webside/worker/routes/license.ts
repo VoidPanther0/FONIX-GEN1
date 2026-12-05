@@ -1,0 +1,123 @@
+// /api/license/*  — one license key, one device, fully server-side.
+//   POST /api/license/activate   { key, deviceId, deviceName }   -> rpc activate_license
+//   GET  /api/license/status?deviceId=...                         -> rpc license_status
+// Auth: Authorization: Bearer <Supabase access token> (desktop app) or the site cookie session
+// (cookie POSTs also need a same-site Origin). The RPCs run with the user's own JWT; the key is
+// never logged, stored or echoed back.
+
+import { clientIp, fail, isSameSiteRequest, json, rateLimited, readJson, type Env } from '../lib/http';
+import { getBearerSession, getSession, type Session } from '../lib/session';
+import { rest } from '../lib/supabase';
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
+const DEVICE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/;
+
+export const LICENSE_MESSAGES: Record<string, string> = {
+  ok: 'License activated on this device.',
+  invalid_key: 'That license key is not valid. Check it and try again.',
+  key_in_use: 'This key is already activated on another device. Ask support to reset it.',
+  device_mismatch: 'This license is linked to a different device.',
+  expired: 'This license has expired. Ask support to renew it.',
+  revoked: 'This license has been revoked. Contact support.',
+  too_many_attempts: 'Too many attempts. Please wait a few minutes and try again.',
+};
+const HTTP_FOR_CODE: Record<string, number> = { invalid_key: 404, key_in_use: 409, device_mismatch: 409, expired: 403, revoked: 403, too_many_attempts: 429 };
+
+/** The RPCs return jsonb; PostgREST may hand it back bare or wrapped in an array. */
+const firstObj = (d: unknown): Obj | null => (isObj(d) ? d : Array.isArray(d) && isObj(d[0]) ? (d[0] as Obj) : null);
+
+export interface LicenseState {
+  available: boolean; // false when the RPC is not deployed yet
+  active: boolean;
+  plan: string | null;
+  deviceMatch: boolean;
+  keyHint: string | null;
+  deviceName: string | null;
+  expiresAt: string | null;
+  daysLeft: number | null;
+  durationDays: number | null;
+  expired: boolean;
+}
+
+export async function licenseStatus(env: Env, token: string, deviceId: string): Promise<LicenseState | null> {
+  const r = await rest(env, 'rpc/license_status', { method: 'POST', token, body: { p_device_id: deviceId } });
+  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
+  if (!r.ok) return null;
+  const o = firstObj(r.data) ?? {};
+  return {
+    available: true,
+    active: o.active === true,
+    plan: typeof o.plan === 'string' ? o.plan : null,
+    deviceMatch: o.device_match === true,
+    keyHint: typeof o.key_hint === 'string' ? o.key_hint : null,
+    deviceName: typeof o.device_name === 'string' ? o.device_name : null,
+    expiresAt: typeof o.expires_at === 'string' ? o.expires_at : null,
+    daysLeft: typeof o.days_left === 'number' ? o.days_left : null,
+    durationDays: typeof o.duration_days === 'number' ? o.duration_days : null,
+    expired: o.expired === true,
+  };
+}
+
+async function authenticate(req: Request, env: Env, url: URL): Promise<{ s: Session; viaCookie: boolean } | null> {
+  const b = await getBearerSession(req, env);
+  if (b) return { s: b, viaCookie: false };
+  const c = await getSession(req, env, url);
+  return c ? { s: c, viaCookie: true } : null;
+}
+
+const done = (res: Response, s: Session) => {
+  for (const c of s.setCookies) res.headers.append('set-cookie', c);
+  res.headers.set('cache-control', 'no-store');
+  return res;
+};
+
+export async function handleLicense(req: Request, env: Env, url: URL): Promise<Response | null> {
+  const p = url.pathname;
+  if (p !== '/api/license/activate' && p !== '/api/license/status') return null;
+  const a = await authenticate(req, env, url);
+  if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
+  const { s } = a;
+
+  if (p === '/api/license/status') {
+    if (req.method !== 'GET') return done(fail(405, 'method_not_allowed'), s);
+    const deviceId = url.searchParams.get('deviceId') || 'web-account';
+    if (!DEVICE_RE.test(deviceId)) return done(fail(400, 'bad_request', 'deviceId is missing or not valid.'), s);
+    const st = await licenseStatus(env, s.token, deviceId);
+    if (!st) return done(fail(502, 'license_unavailable', 'Could not check your license right now.'), s);
+    if (!st.available) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
+    return done(json({
+      ok: true, active: st.active, plan: st.plan, deviceMatch: st.deviceMatch, keyHint: st.keyHint, deviceName: st.deviceName,
+      expiresAt: st.expiresAt, daysLeft: st.daysLeft, durationDays: st.durationDays, expired: st.expired,
+      lifetime: st.active && !st.expired && (st.plan === 'lifetime' || !st.expiresAt),
+      bound: Boolean(st.keyHint) && st.deviceMatch,
+    }), s);
+  }
+
+  if (req.method !== 'POST') return done(fail(405, 'method_not_allowed'), s);
+  if (a.viaCookie && !isSameSiteRequest(req, url)) return done(fail(403, 'bad_origin', 'Cross-site request blocked.'), s);
+  if (rateLimited(`lic:${s.user.id}`, 10, 10 * 60_000) || rateLimited(`lic-ip:${clientIp(req)}`, 30, 10 * 60_000)) {
+    return done(json({ ok: false, code: 'too_many_attempts', message: LICENSE_MESSAGES.too_many_attempts }, 429), s);
+  }
+  const b = await readJson<Obj>(req, 4 * 1024);
+  const key = typeof b?.key === 'string' ? b.key.trim() : '';
+  const deviceId = typeof b?.deviceId === 'string' ? b.deviceId.trim() : '';
+  // eslint-disable-next-line no-control-regex
+  const deviceName = (typeof b?.deviceName === 'string' ? b.deviceName.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '').slice(0, 80);
+  if (!KEY_RE.test(key)) return done(json({ ok: false, code: 'invalid_key', message: LICENSE_MESSAGES.invalid_key }, 400), s);
+  if (!DEVICE_RE.test(deviceId)) return done(fail(400, 'bad_request', 'deviceId is missing or not valid.'), s);
+
+  const r = await rest(env, 'rpc/activate_license', {
+    method: 'POST', token: s.token, body: { p_key: key, p_device_id: deviceId, p_device_name: deviceName || null },
+  });
+  if (r.status === 404) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
+  const o = firstObj(r.data);
+  if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not activate right now. Try again shortly.'), s);
+  const code = typeof o.code === 'string' ? o.code : o.ok === true ? 'ok' : 'invalid_key';
+  if (o.ok === true) {
+    return done(json({ ok: true, code: 'ok', plan: typeof o.plan === 'string' ? o.plan : null, message: LICENSE_MESSAGES.ok }), s);
+  }
+  return done(json({ ok: false, code, message: LICENSE_MESSAGES[code] || 'This key could not be activated.' }, HTTP_FOR_CODE[code] ?? 400), s);
+}

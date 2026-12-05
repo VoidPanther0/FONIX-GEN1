@@ -1,0 +1,42 @@
+﻿# ---- Dependencies (restored by Fonix-Launcher.bat / npm install) ----
+node_modules/
+
+# ---- Build output ----
+dist/
+release/
+.stage/
+.astro/
+.wrangler/
+*.tsbuildinfo
+*.map
+
+# ---- Secrets / local config ----
+.env
+.env.*
+!.env.example
+
+# ---- Generated runtimes (rebuilt by: node scripts/start.js prebuild) ----
+resources/voice-runtime/
+resources/computer-runtime/
+resources/python-embedded/Lib/
+resources/python-embedded/python311._pth
+
+# ---- Python caches ----
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ---- Logs / temp / OS / editor ----
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+.vscode/
+.idea/
+
+# ---- Local tool settings ----
+.claude/settings.local.json
