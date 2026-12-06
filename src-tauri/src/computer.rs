@@ -182,6 +182,7 @@ fn kill_child(s: &mut State, reason: &str) {
 fn finish(app: &AppHandle, result: Value) {
     let id = result.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let mut restart = false;
+    let announcement;
     {
         let mut s = lock();
         let mut result = result;
@@ -192,8 +193,9 @@ fn finish(app: &AppHandle, result: Value) {
             s.current = None;
         }
         result["finishedAt"] = json!(util::now_ms_i64());
+        announcement = json!({ "event": "task_done", "id": id, "status": result.get("status"), "summary": result.get("summary"), "steps": result.get("steps") });
         if !id.is_empty() {
-            s.results.insert(id.clone(), result.clone());
+            s.results.insert(id.clone(), result);
             while s.results.len() > RESULT_HISTORY {
                 if let Some(first) = s.results.keys().next().cloned() { s.results.remove(&first); }
             }
@@ -207,14 +209,15 @@ fn finish(app: &AppHandle, result: Value) {
         let mut s = lock();
         kill_child(&mut s, "config changed");
     }
-    broadcast(app, &json!({ "event": "task_done", "id": id, "status": result.get("status"), "summary": result.get("summary"), "steps": result.get("steps") }));
+    broadcast(app, &announcement);
 }
 
 fn dispatch_task(app: &AppHandle) {
     let (id, task, max_steps) = {
         let mut s = lock();
+        let ready = s.state == "ready";
         let Some(t) = s.current.as_mut() else { return };
-        if t.dispatched || s.state != "ready" { return; }
+        if t.dispatched || !ready { return; }
         t.dispatched = true;
         t.status = "running";
         (t.id.clone(), t.task.clone(), t.max_steps)
@@ -304,7 +307,7 @@ fn spawn(app: &AppHandle) -> bool {
             let mut s = lock();
             if s.generation != generation { return; }
             match s.child.as_mut().map(|c| c.try_wait()) {
-                Some(Ok(Some(status))) => Some(Some(status.code())),
+                Some(Ok(Some(status))) => Some(status.code()),
                 Some(Err(e)) => Some(None),
                 _ => None,
             }

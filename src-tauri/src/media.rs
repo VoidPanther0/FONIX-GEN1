@@ -583,8 +583,9 @@ async fn control(args: Map<String, Value>) -> Value {
         if !util::open_url(&page) {
             return json!({ "ok": false, "code": "BROWSER_FAILED", "error": "The browser did not open." });
         }
-        *last_state().lock().unwrap_or_else(|e| e.into_inner()) = Some((item.title.clone(), items));
-        return json!({ "ok": true, "result": "Opened it in their browser.", "playing": brief(item) });
+        let (title, playing) = (item.title.clone(), brief(item));
+        *last_state().lock().unwrap_or_else(|e| e.into_inner()) = Some((title, items));
+        return json!({ "ok": true, "result": "Opened it in their browser.", "playing": playing });
     }
     if !["pause", "resume", "next", "previous"].contains(&action.as_str()) {
         return json!({ "ok": false, "code": "BAD_ACTION", "error": format!("Unknown action \"{action}\".") });

@@ -4,6 +4,7 @@ mod account;
 mod awareness;
 mod computer;
 mod desktop;
+mod docread;
 mod facelock;
 mod file_memory;
 mod gesture;

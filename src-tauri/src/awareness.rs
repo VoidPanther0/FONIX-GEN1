@@ -439,3 +439,6 @@ pub async fn dispatch(
 
 /// Used by the prayer/quiet-mode code paths that need to know if the user is away.
 pub fn is_running() -> bool { lock().running }
+
+/// Whether the Windows session is locked right now (the shell re-locks Face Lock on it).
+pub fn session_locked() -> bool { win::locked() }

@@ -209,6 +209,12 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {    let open = MenuItem::w
 /// Every quit path goes through here. Face Lock gating arrives with the Face Lock stage.
 pub fn request_quit(app: &AppHandle) {
     *app.state::<AppState>().quit_approved.lock().unwrap() = true;
+    crate::voice::shutdown();
+    crate::wake_word::shutdown();
+    crate::computer::shutdown();
+    crate::ptt::shutdown();
+    crate::gesture::shutdown(app);
+    crate::presence::shutdown(app);
     app.exit(0);
 }
 
@@ -258,6 +264,23 @@ pub fn run() {
 
             create_window(&handle, quiet)?;
             create_tray(&handle)?;
+            if quiet {
+                crate::presence::set_background(&handle, true);
+            }
+            // Electron's powerMonitor lock-screen/resume hooks: poll the session
+            // state (cheap Win32 call) and re-lock Face Lock when Windows locks.
+            let watch = handle.clone();
+            std::thread::spawn(move || {
+                let mut was_locked = crate::awareness::session_locked();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(3000));
+                    let locked = crate::awareness::session_locked();
+                    if locked && !was_locked {
+                        crate::facelock::lock_on_system(&watch, "system-lock");
+                    }
+                    was_locked = locked;
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -267,6 +290,11 @@ pub fn run() {
                 if !approved {
                     api.prevent_close();
                     hide_to_background(window.app_handle());
+                }
+            }
+            if let WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_) = event {
+                if window.label() == "main" {
+                    crate::presence::on_main_window_event(window.app_handle());
                 }
             }
         })

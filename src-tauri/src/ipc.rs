@@ -55,6 +55,7 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
         }
         "zoom:set" => {
             let f = args.first().and_then(|v| v.as_f64()).unwrap_or(1.0);
+            crate::system::set_zoom(f);
             let _ = window.set_zoom(f);
             ok(Value::Null)
         }
@@ -63,10 +64,9 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
 }
 
 /// Graceful defaults for channels whose Electron service is not ported to
-/// Rust yet (voice/computer/memory/facelock/awareness/gesture/presence/
-/// desktop-control…). Returning a paused/empty shape keeps the UI alive
-/// instead of rejecting every call; each channel is logged once so the
-/// remaining port work stays visible. `None` = really unknown → error.
+/// Rust yet. Returning a paused/empty shape keeps the UI alive instead of
+/// rejecting every call; each channel is logged once so the remaining port
+/// work stays visible. `None` = really unknown → error.
 fn fallback(channel: &str) -> Option<Value> {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
@@ -78,16 +78,6 @@ fn fallback(channel: &str) -> Option<Value> {
     }
     let not_ported = || json!({ "success": false, "ok": false, "error": crate::system::NOT_PORTED, "code": "tauri_not_ported", "running": false });
     Some(match channel {
-        "check-for-updates" => json!({ "status": "not-available" }),
-        "install-update" => json!({ "success": false, "error": "UPDATER_UNAVAILABLE" }),
-        "download-update" => json!({ "success": false, "error": crate::system::NOT_PORTED }),
-        "get-wake-word-enabled" => json!(false),
-        "set-wake-word-enabled" | "set-wake-word-name" => not_ported(),
-        "memory:status" => json!({ "success": true, "ready": false, "enabled": false, "running": false, "status": "not_available" }),
-        "facelock:status" => json!({ "supported": false, "enabled": false, "locked": false, "enrolled": false }),
-        "computer:status" => json!({ "success": true, "running": false, "status": "idle" }),
-        "voice-beta:status" => json!({ "success": true, "running": false, "ready": false }),
-        "remote-control-status" => json!({ "success": true, "running": false }),
         _ if channel.contains("get-state") => json!({ "success": true, "enabled": false, "running": false, "started": false }),
         _ if channel.ends_with(":list") || channel.ends_with("get-all") || channel.starts_with("load-") => json!([]),
         _ if channel.contains("get-config") => json!({}),
@@ -96,24 +86,24 @@ fn fallback(channel: &str) -> Option<Value> {
     })
 }
 
-#[tauri::command]
-pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, args: Vec<Value>) -> Result<Value, String> {
-    if let Some(r) = dispatch(&app, &window, &channel, &args) {
-        return r;
+/// Runs the whole dispatch chain: local matches first, then every module.
+async fn route(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    if let Some(r) = dispatch(app, window, channel, args) {
+        return Some(r);
     }
-    if let Some(r) = crate::account::dispatch(&channel, &args).await {
-        return r;
+    if let Some(r) = crate::account::dispatch(channel, args).await {
+        return Some(r);
     }
-    if let Some(r) = crate::localdata::dispatch(&channel, &args).await {
-        return r;
+    if let Some(r) = crate::localdata::dispatch(channel, args).await {
+        return Some(r);
     }
-    if let Some(r) = crate::system::dispatch(&app, &window, &channel, &args).await {
-        return r;
+    if let Some(r) = crate::system::dispatch(app, window, channel, args).await {
+        return Some(r);
     }
     macro_rules! try_module {
         ($dispatch:path) => {
-            if let Some(r) = $dispatch(&app, &window, &channel, &args).await {
-                return r;
+            if let Some(r) = $dispatch(app, window, channel, args).await {
+                return Some(r);
             }
         };
     }
@@ -134,15 +124,20 @@ pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, 
     try_module!(crate::search::dispatch);
     try_module!(crate::updater::dispatch);
     try_module!(crate::remote::dispatch);
-    match fallback(&channel) {
-        Some(v) => Ok(v),
+    fallback(channel).map(Ok)
+}
+
+#[tauri::command]
+pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, args: Vec<Value>) -> Result<Value, String> {
+    match route(&app, &window, &channel, &args).await {
+        Some(r) => r,
         None => Err(format!("No handler registered for '{channel}'")),
     }
 }
 
-/// Fire-and-forget (`ipcRenderer.send`).
+/// Fire-and-forget (`ipcRenderer.send`). The same chain runs; only the answer is dropped.
 #[tauri::command]
 pub async fn ipc_send(app: AppHandle, window: WebviewWindow, channel: String, args: Vec<Value>) -> Result<(), String> {
-    let _ = dispatch(&app, &window, &channel, &args);
+    let _ = route(&app, &window, &channel, &args).await;
     Ok(())
 }

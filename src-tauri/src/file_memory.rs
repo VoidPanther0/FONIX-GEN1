@@ -881,10 +881,10 @@ fn write_note(path: &str, text: &str) -> Value {
     let body = text.replace("\r\n", "\n").replace('\r', "\n");
     if let Err(e) = check_size(&body, &t.virtual_path) { return json!({ "ok": false, "text": e }); }
     let existed = t.abs.exists();
+    let parsed = if !existed && !t.is_index { Some(parse_note(&body)) } else { None };
     let written = if t.is_index { body } else { stamp_note(&body, "") };
     if write_atomic(&t.abs, &written).is_err() { return json!({ "ok": false, "text": "It was not saved." }); }
-    if !existed && !t.is_index {
-        let parsed = parse_note(&body);
+    if let Some(parsed) = parsed {
         append_index_lines(&dir, &[backfill_line(&t.rel, &parsed.description)]);
     }
     json!({ "ok": true, "text": format!("Saved {}.", t.virtual_path), "changed": t.virtual_path })

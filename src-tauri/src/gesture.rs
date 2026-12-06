@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::util;
 
@@ -312,7 +312,6 @@ fn ensure_ticker(app: AppHandle, generation: u64) {
         std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
         let now = util::now_ms_i64();
         let mut m = motor_lock();
-        if !m.last_tick == 0 { m.last_tick = now; }
         let dt = if m.last_tick == 0 { TICK_MS as f64 } else { ((now - m.last_tick) as f64).min(100.0) };
         m.last_tick = now;
         if !m.held.is_empty() && now - m.last_hud_at > BUTTON_WATCHDOG_MS {

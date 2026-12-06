@@ -675,6 +675,12 @@ fn lock_now(app: &AppHandle, m: &mut Manager, reason: &str) -> bool {
     m.locked = true;
     m.ticket = None;
     emit_event(app, m, "locked", reason);
+    // Presence / gesture stop while the app is locked (Electron's onChange hooks).
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        crate::presence::handle_lock(&handle);
+        crate::gesture::handle_lock(&handle);
+    });
     true
 }
 

@@ -686,6 +686,11 @@ pub async fn dispatch(
     Some(Ok(value))
 }
 
+/// Current listening mode ("ptt" or "conversation") for the voice engine.
+pub fn mode() -> String {
+    lock_state().prefs.mode.clone()
+}
+
 /// Stops the polling thread. Wire this into quit (and any "app is closing"
 /// path) so the thread does not outlive the window.
 pub fn shutdown() {

@@ -144,6 +144,11 @@ pub async fn dispatch(
     Some(Ok(run(args).await))
 }
 
+/// One plain web-search answer for another module (voice beta's tool).
+pub async fn plain(query: &str) -> Value {
+    run(&[json!({ "query": query })]).await
+}
+
 async fn run(args: &[Value]) -> Value {
     let raw = match args.first() {
         Some(Value::String(s)) => s.clone(),
