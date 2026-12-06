@@ -48,4 +48,19 @@
     var w = core().invoke;
     if (e.detail === 2) w('plugin:window|toggle_maximize'); else w('plugin:window|start_dragging');
   }, true);
+
+  // Renderer errors go to the Rust log (the UI has no visible console in a
+  // release webview, and a silent boot failure is the hardest bug to see).
+  function report(kind, detail) {
+    try {
+      window.electronAPI.send('ui-error', {
+        kind: kind,
+        message: String((detail && detail.message) || detail || '').slice(0, 500),
+        stack: String((detail && detail.stack) || '').slice(0, 2000),
+        at: Date.now(),
+      });
+    } catch (_) {}
+  }
+  window.addEventListener('error', function (e) { report('error', e.error || e.message); });
+  window.addEventListener('unhandledrejection', function (e) { report('rejection', e.reason); });
 })();

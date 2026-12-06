@@ -26,6 +26,7 @@
         </button>
       </div>
       <p class="small" id="small">You can close this tab afterwards.</p>
+      <p class="small" id="site" hidden><a href="/login">Sign in on the website instead →</a></p>
     </main>
   </body>
 </html>
@@ -50,6 +51,8 @@
   [data-state="opening"] .go { opacity: .85; }
   [data-state="open"] .slot, [data-state="guide"] .slot { visibility: hidden; }
   .small { margin: 1.1rem 0 0; font-size: .82rem; color: #6b7280; }
+  .small a { color: #67e8f9; text-decoration: none; }
+  .small a:hover { text-decoration: underline; }
   [data-state="open"] .small { visibility: hidden; }
   @keyframes sp { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
@@ -93,7 +96,16 @@
     .catch(() => {});
 
   const valid = /^[A-Za-z0-9_-]{30,8192}$/.test(ticket) && /^[A-Za-z0-9_-]{16,128}$/.test(state);
-  if (errCode || !valid) {
+  // Opened by hand (or refreshed): there is no ticket any more, so this page has
+  // nothing to finish. Point at the two real ways in instead of "link not valid".
+  const hadLink = Boolean(ticket || state || errCode);
+  if (!errCode && !hadLink) {
+    set('direct', 'Open Fonix to sign in', 'This page finishes a sign-in that starts in the Fonix app. Open the app and press “Sign in with Google”, or sign in here on the website.');
+    $('open-label').textContent = 'Open Fonix app';
+    $('open').addEventListener('click', () => { location.href = 'fonix://'; });
+    $('small').hidden = true;
+    $('site').hidden = false;
+  } else if (errCode || !valid) {
     const [t, l] = ERRORS[errCode || 'invalid_link'] || ERRORS.failed;
     set('guide', t, l);
     $('small').textContent = 'Fonix not running? Start it first.';

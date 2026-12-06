@@ -59,6 +59,15 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
             let _ = window.set_zoom(f);
             ok(Value::Null)
         }
+        "ui-error" => {
+            let obj = args.first().cloned().unwrap_or(Value::Null);
+            let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("error");
+            let message = obj.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            let stack = obj.get("stack").and_then(|v| v.as_str()).unwrap_or("");
+            eprintln!("[Fonix][ui] {kind}: {message}");
+            if !stack.is_empty() { eprintln!("[Fonix][ui] {stack}"); }
+            ok(Value::Null)
+        }
         _ => None,
     }
 }
