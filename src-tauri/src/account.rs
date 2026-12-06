@@ -310,8 +310,12 @@ fn start_google_login() -> Value {
     let verifier = rand_b64(48);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = rand_b64(24);
-    *pending().lock().unwrap() = Some(PendingLogin { verifier, state: state.clone(), expires: now_ms() + LOGIN_TTL_MS });
-    json!({ "success": true, "loginUrl": format!("{}/api/auth/app/start?challenge={}&state={}", api_base(), challenge, state), "port": 0 })
+    let login_url = format!("{}/api/auth/app/start?challenge={}&state={}", api_base(), challenge, state);
+    if std::env::var("FONIX_IPC_TRACE").map(|v| v == "1").unwrap_or(false) {
+        eprintln!("[Auth] login URL: {login_url}");
+    }
+    *pending().lock().unwrap() = Some(PendingLogin { verifier, state, expires: now_ms() + LOGIN_TTL_MS });
+    json!({ "success": true, "loginUrl": login_url, "port": 0 })
 }
 
 /// Called for every fonix:// URL. Returns true when a sign-in finished and the window should come forward.
