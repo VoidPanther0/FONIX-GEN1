@@ -353,6 +353,18 @@ function verifyPackage() {
   check('asar ships no source maps', !entries.some((e) => e.endsWith('.map')));
   check('asar integrity (extract every file)', (() => { try { for (const e of entries.filter((x) => /^Stonic\/[^/]+\.js(c)?$/.test(x))) asar.extractFile(asarFile, e); return true; } catch (_) { return false; } })());
 
+  const exe = path.join(unpacked, 'Fonix.exe');
+  check('Fonix.exe exists', fs.existsSync(exe));
+  check('asar ships no secrets/key material files', !entries.some((e) => /(^|\/)(\.env[^/]*|[^/]+\.(pem|pfx|p12|key))$/.test(e) && !/node_modules\//.test(e)));
+  const secretRe = /(AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|service_role)/;
+  const leaks = [];
+  for (const e of entries.filter((x) => /^Stonic\/[^/]+\.js$/.test(x) || /^Stonic\/pwa\//.test(x) || /^Stonic\/Desktop UI\/dist\/assets\/[^/]+\.js$/.test(x))) {
+    try { if (secretRe.test(asar.extractFile(asarFile, e).toString('utf8'))) leaks.push(e); } catch (_) { /* directory */ }
+  }
+  check('no secret patterns in shipped JS', leaks.length === 0, leaks.join(', '));
+  const pyLeaks = listFiles(rsrc).filter((f) => /[\\/]stonic-(voice|computer)[\\/].*\.py$/.test(f) && secretRe.test(fs.readFileSync(f, 'utf8')));
+  check('no secret patterns in shipped Python sources', pyLeaks.length === 0, pyLeaks.map((f) => path.relative(rsrc, f)).join(', '));
+
   // Python runtimes (extraResources)
   for (const d of ['voice-runtime', 'computer-runtime', 'python-runtime', 'python-embedded', 'stonic-voice', 'stonic-computer']) {
     check(`resources/${d} shipped`, fs.existsSync(path.join(rsrc, d)));
@@ -362,8 +374,11 @@ function verifyPackage() {
   const rtPy = path.join(rsrc, 'python-runtime', 'python', 'python.exe');
   check('python-runtime runs (sqlite3, ssl)', fs.existsSync(rtPy) && sh(rtPy, ['-c', 'import sqlite3,ssl,ctypes']).status === 0);
   for (const [n, mods] of [['voice-runtime', 'speech_recognition,pyaudio,pipecat'], ['computer-runtime', 'pyautogui,pytesseract,gui_agents,cv2']]) {
+    // Same hand-off the app uses ('launcher' mode): the venv's pyvenv.cfg home is a stale build path,
+    // so run the bundled interpreter and point it at the venv through __PYVENV_LAUNCHER__.
     const p = path.join(rsrc, n, 'venv', 'Scripts', 'python.exe');
-    check(`${n} venv imports`, fs.existsSync(p) && sh(p, ['-c', 'import ' + mods]).status === 0, mods);
+    const r = fs.existsSync(p) && fs.existsSync(rtPy) ? sh(rtPy, ['-c', 'import ' + mods], { env: { ...process.env, __PYVENV_LAUNCHER__: p } }) : { status: 1, stderr: 'missing' };
+    check(`${n} venv imports`, r.status === 0, r.status === 0 ? mods : String(r.stderr || '').trim().split(/\r?\n/).pop());
   }
   check('voice selftest asset present', fs.existsSync(path.join(rsrc, 'stonic-voice', 'tests', 'selftest.py')) || fs.existsSync(path.join(rsrc, 'stonic-voice')));
 

@@ -68,6 +68,19 @@ registerMediaScheme(protocol); // must run before app 'ready'
 // which is why the app opened silently.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
+// Low-end PCs (<= 8 GB RAM or <= 4 logical cores): Chromium's low-end-device mode trims
+// memory/caches and fewer renderer processes cut RAM use. Force with STONIC_LOW_END=1/0.
+{
+  const forced = process.env.STONIC_LOW_END;
+  const lowEnd = forced != null && forced !== ''
+    ? forced === '1'
+    : (os.totalmem() <= 8.5 * 1024 ** 3 || os.cpus().length <= 4);
+  if (lowEnd) {
+    app.commandLine.appendSwitch('enable-low-end-device-mode');
+    app.commandLine.appendSwitch('renderer-process-limit', '3');
+  }
+}
+
 // Sirf EK Stonic chale: login par Run entry + shortcut + dobara click se pehle
 // 6 copies khul jati thin (har ek apna voice engine aur port 45678 maangti).
 // Dusri copy foran band; pehli wali ko bata deti hai (second-instance).

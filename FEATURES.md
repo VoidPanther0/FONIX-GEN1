@@ -1647,3 +1647,5 @@
 - Complete.
 - BLA 3.8.0 (Node 24 step) hardens only the renderer particles worker on .stage before electron-builder. NOT covered by BLA: .jsc bytecode, main.js, preload.js, 4.4 MB renderer bundle (BLA runs out of memory), WASM/vendor, Python runtimes, SQLite.
 - Gates: `node scripts/start.js verify-stage` (before/after BLA) and `verify-package` (installer, asar, fuses, runtimes, SQLite, app launch) must pass before upload/release.
+- Update signing: protect-js.js embeds STONIC_UPDATE_PUBKEY (public Ed25519 key, base64 32 bytes; CI repo variable) into staged-updater at build. Unset = website-page-only updates (fail closed). IPC sender guard already global (services/frame-guard.js).
+- Low-end mode (main.js): RAM<=8GB or <=4 cores enables Chromium low-end-device mode + renderer limit 3; STONIC_LOW_END=0/1 overrides. Future Rust plan: ARCHITECTURE.md.

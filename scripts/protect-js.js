@@ -59,6 +59,19 @@ function main() {
   const uiDir = path.join(OUT, 'Desktop UI');
   if (fs.existsSync(uiDir)) for (const f of fs.readdirSync(uiDir)) if (f !== 'dist') fs.rmSync(path.join(uiDir, f), { recursive: true, force: true });
 
+  // Embed the update-verification PUBLIC key (Ed25519, base64 of the 32 raw bytes) at build time.
+  // Set STONIC_UPDATE_PUBKEY in CI (repository variable; a public key is not a secret). Unset = unchanged behaviour.
+  const pub = (process.env.STONIC_UPDATE_PUBKEY || '').trim();
+  if (pub) {
+    if (Buffer.from(pub, 'base64').length !== 32) { console.error('[protect] STONIC_UPDATE_PUBKEY must be base64 of 32 raw Ed25519 public-key bytes'); process.exit(1); }
+    const upd = path.join(OUT, 'services', 'staged-updater.js');
+    const needle = "process.env.STONIC_UPDATE_PUBKEY || ''";
+    const src = fs.readFileSync(upd, 'utf8');
+    if (!src.includes(needle)) { console.error('[protect] update key anchor not found in staged-updater.js'); process.exit(1); }
+    fs.writeFileSync(upd, src.replace(needle, `process.env.STONIC_UPDATE_PUBKEY || '${pub}'`));
+    console.log('[protect] update public key embedded');
+  }
+
   let compiled = 0;
   const failed = [];
   for (const rel of walk(OUT)) {
