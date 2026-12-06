@@ -454,6 +454,66 @@ fn read_by_any_name(raw: &str) -> Option<Value> {
     read_skill(bare).or_else(|| read_skill(&slugify(bare)))
 }
 
+// ── Claude Code plugin for the voice engine (library.js `forEngine`) ───────
+
+/// The plugin folder the engine reads: `.claude-plugin/plugin.json` plus a
+/// `skills/` junction to the user's folder (nothing is copied). The plugin
+/// folder belongs to the app and only ever contains skills.
+fn ensure_plugin() -> Option<String> {
+    let dir = plugin_dir();
+    let user = skills_dir();
+    let _ = std::fs::create_dir_all(user.join("..").canonicalize().unwrap_or(user.clone()));
+    let _ = std::fs::create_dir_all(&dir);
+    let meta = dir.join(".claude-plugin");
+    let _ = std::fs::create_dir_all(&meta);
+    let manifest = meta.join("plugin.json");
+    let wanted = json!({ "name": PLUGIN_NAME, "version": "1.0.0", "description": "Fonix skills" });
+    let current = std::fs::read_to_string(&manifest).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if current.as_ref() != Some(&wanted) {
+        let _ = std::fs::write(&manifest, serde_json::to_string_pretty(&wanted).unwrap_or_default());
+    }
+    let link = dir.join("skills");
+    let points_here = std::fs::read_link(&link).map(|t| t == user).unwrap_or(false);
+    if !points_here {
+        if link.exists() || std::fs::symlink_metadata(&link).is_ok() {
+            // remove_dir on a junction removes only the link, never the target.
+            let _ = std::fs::remove_dir(&link);
+        }
+        let mut cmd = util::hidden("cmd");
+        cmd.args(["/C", "mklink", "/J", &link.to_string_lossy(), &user.to_string_lossy()]);
+        let _ = cmd.output();
+        if !link.exists() { return None; }
+    }
+    Some(dir.to_string_lossy().to_string())
+}
+
+/// Skills payload for the voice engine: plugin path, user dir, usable names
+/// and a version that changes whenever a skill changes. `None` when there is
+/// nothing usable (the engine then runs exactly as before).
+pub fn for_engine() -> Option<Value> {
+    use sha2::Digest;
+    let usable: Vec<Value> = list_skills().into_iter()
+        .filter(|s| s.get("usable").and_then(|v| v.as_bool()).unwrap_or(false))
+        .collect();
+    if usable.is_empty() { return None; }
+    let plugin = ensure_plugin()?;
+    let names: Vec<String> = usable.iter().filter_map(|s| s.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    let seed = usable.iter().map(|s| format!(
+        "{}:{}:{}",
+        s.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        s.get("modifiedAt").and_then(|v| v.as_i64()).unwrap_or(0),
+        s.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+    )).collect::<Vec<_>>().join("|");
+    let digest = sha2::Sha256::digest(seed.as_bytes());
+    let version: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Some(json!({
+        "plugin": plugin,
+        "dir": skills_dir().to_string_lossy(),
+        "names": names,
+        "version": version,
+    }))
+}
+
 pub async fn dispatch(
     _app: &AppHandle,
     _window: &WebviewWindow,

@@ -89,6 +89,43 @@ fn create_window(app: &AppHandle, quiet: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+/// A secondary transparent overlay window (`?mode=presence`, `?mode=gesture`,
+/// `?mode=wallpaper`) served by the same loopback UI server, exactly like
+/// Electron's `loadServicePage`. Returns an existing window when the label is
+/// already open.
+pub fn service_window(
+    app: &AppHandle,
+    label: &str,
+    query: &str,
+    width: f64,
+    height: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(label) {
+        return Some(existing);
+    }
+    let port = app.state::<AppState>().port;
+    let url = format!("http://127.0.0.1:{port}/{query}");
+    let init = include_str!("shim.js");
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.parse().ok()?))
+        .title("Fonix")
+        .inner_size(width, height)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .focused(false)
+        .visible(false)
+        .initialization_script(init);
+    if let (Some(x), Some(y)) = (x, y) { builder = builder.position(x, y); }
+    builder.build().ok()
+}
+
 /// `stonic-media://local/videos/<name>` → file in the bundled media dir.
 /// Range requests are honoured so MP4 seeking works.
 fn media_protocol(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
