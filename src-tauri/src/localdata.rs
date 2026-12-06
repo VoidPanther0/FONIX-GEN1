@@ -204,6 +204,23 @@ fn key_write(file: &Path, arg: Option<&Value>, field: &str) -> bool {
 
 // ── external open ────────────────────────────────────────────────────────────
 
+/// `ShellExecuteW` = what Electron's `shell.openExternal` used. Going through
+/// `cmd /C start` used to cut URLs at `&` (the login URL is `?challenge=..&state=..`),
+/// so the browser only got half of it.
+#[cfg(windows)]
+fn shell_execute(target: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(hwnd: *mut c_void, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let op = wide("open");
+    let file = wide(target);
+    // > 32 means success (0..=32 are error codes).
+    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) > 32 }
+}
+
 pub fn open_url(url: &str) -> bool {
     let u = url.trim();
     let ok_scheme = ["http://", "https://", "mailto:"].iter().any(|p| u.to_ascii_lowercase().starts_with(p));
@@ -212,7 +229,7 @@ pub fn open_url(url: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        return Command::new("cmd").args(["/C", "start", "", u]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+        return shell_execute(u);
     }
     #[cfg(not(windows))]
     {
@@ -223,7 +240,7 @@ pub fn open_url(url: &str) -> bool {
 pub fn open_path(path: &Path) -> bool {
     #[cfg(windows)]
     {
-        return Command::new("explorer.exe").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+        return shell_execute(&path.to_string_lossy());
     }
     #[cfg(not(windows))]
     {
@@ -533,4 +550,34 @@ fn open_website(pathname: &str) -> Value {
         .to_string();
     let url = format!("{}{}?from=app{}", account::api_base(), pathname, if email.is_empty() { String::new() } else { format!("&email={}", percent_encoding::utf8_percent_encode(&email, percent_encoding::NON_ALPHANUMERIC)) });
     if open_url(&url) { json!({ "success": true, "url": url }) } else { json!({ "success": false, "error": "Could not open the page." }) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: URLs were opened through `cmd /C start`, which cuts them at
+    /// `&` - the login URL is `?challenge=..&state=..`, so the app-signin page saw
+    /// no state and answered "This link is not valid". Opens a browser tab.
+    #[test]
+    #[ignore = "opens a browser tab"]
+    fn open_url_keeps_the_whole_query() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = [0u8; 2048];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                if text.contains("/probe") { return text; }
+            }
+            String::new()
+        });
+        assert!(open_url(&format!("http://127.0.0.1:{port}/probe?a=1&b=2")));
+        let request = handle.join().unwrap();
+        assert!(request.contains("/probe?a=1&b=2"), "request was: {request}");
+    }
 }

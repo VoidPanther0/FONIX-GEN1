@@ -704,7 +704,7 @@ fn request_llm(app: &AppHandle, prompt: &str) -> Option<String> {
     let started = std::time::Instant::now();
     loop {
         {
-            let mut r = relay_state().lock().unwrap_or_else(|e| e.into_inner());
+            let r = relay_state().lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = r.1.get(&id) {
                 if let Some(text) = entry.get("reply").and_then(|v| v.as_str()) { return Some(text.to_string()); }
             } else {

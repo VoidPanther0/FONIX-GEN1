@@ -308,7 +308,7 @@ fn spawn(app: &AppHandle) -> bool {
             if s.generation != generation { return; }
             match s.child.as_mut().map(|c| c.try_wait()) {
                 Some(Ok(Some(status))) => Some(status.code()),
-                Some(Err(e)) => Some(None),
+                Some(Err(_)) => Some(None),
                 _ => None,
             }
         };

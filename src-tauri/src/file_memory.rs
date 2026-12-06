@@ -313,7 +313,7 @@ fn backfill_line(rel: &str, description: &str) -> String {
 fn append_index_lines(dir: &Path, lines: &[String]) -> usize {
     let current = read_index(dir);
     let fresh: Vec<String> = lines.iter().filter(|l| {
-        !l.trim().is_empty() && !current.lines().any(|existing| {
+        !l.trim().is_empty() && !current.lines().any(|_existing| {
             // Reuse the link check on the candidate line.
             let mut rest = l.as_str();
             while let Some(open) = rest.find("](") {

@@ -503,23 +503,14 @@ async fn play(args: Map<String, Value>) -> Value {
         let Some(link) = parse_link(&url) else {
             return json!({ "ok": false, "code": "UNSUPPORTED_LINK", "error": "This link is not a video link Fonix can play (YouTube, TikTok, Instagram, Facebook, Vimeo, Dailymotion)." });
         };
-        if link.platform == "youtube" {
-            item = Item {
-                id: link.id.clone(), title: "YouTube video".into(), channel: String::new(),
-                duration: String::new(), duration_sec: 0, views: String::new(), published: String::new(),
-                live: false, verified: false, artist: false,
-            };
-            list = Vec::new();
-        } else {
-            item = Item {
-                id: link.id.clone(), title: format!("{} video", link.platform), channel: String::new(),
-                duration: String::new(), duration_sec: 0, views: String::new(), published: String::new(),
-                live: false, verified: false, artist: false,
-            };
-            list = Vec::new();
-        }
-        let quiet = run_media_control("quiet", "");
-        let _ = quiet;
+        let title = if link.platform == "youtube" { "YouTube video".to_string() } else { format!("{} video", link.platform) };
+        item = Item {
+            id: link.id.clone(), title, channel: String::new(),
+            duration: String::new(), duration_sec: 0, views: String::new(), published: String::new(),
+            live: false, verified: false, artist: false,
+        };
+        list = Vec::new();
+        let _ = run_media_control("quiet", "");
         if !util::open_url(&link.page_url) {
             return json!({ "ok": false, "code": "BROWSER_FAILED", "error": "The browser did not open." });
         }

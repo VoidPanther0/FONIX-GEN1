@@ -1,8 +1,7 @@
 //! System / OS IPC (port of Stonic/main/ipc/system-handlers.js plus
-//! onboarding machine-scan, weather, world feed, tutorials and Start-with-
-//! Windows). Shell execution and arbitrary fs mutation stay unavailable in
-//! the Tauri build until the ipc-policy dialog flow is ported — those
-//! channels answer with a structured error instead of running anything.
+//! onboarding machine-scan, weather, world feed, tutorials, Start-with-
+//! Windows, the ipc-policy approval flow, the shell runner, the native file
+//! picker, clipboard/notification handlers and the local document readers).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
