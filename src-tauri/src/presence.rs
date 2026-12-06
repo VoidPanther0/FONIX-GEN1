@@ -43,10 +43,6 @@ mod win {
     pub struct Point { pub x: i32, pub y: i32 }
 
     #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
-
-    #[repr(C)]
     #[derive(Default)]
     pub struct SystemPowerStatus {
         pub ac_line_status: u8,
@@ -57,7 +53,7 @@ mod win {
         pub battery_full_life_time: u32,
     }
 
-    pub type EnumProc = unsafe extern "system" fn(Hwnd, isize) -> i32;
+    pub type EnumProc = extern "system" fn(Hwnd, isize) -> i32;
 
     #[link(name = "user32")]
     extern "system" {
@@ -75,7 +71,6 @@ mod win {
         pub fn IsWindow(hwnd: Hwnd) -> i32;
         pub fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
         pub fn GetSystemMetrics(index: i32) -> i32;
-        pub fn RedrawWindow(hwnd: Hwnd, rect: *const Rect, region: isize, flags: u32) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -111,11 +106,13 @@ mod win {
     #[derive(Default)]
     pub struct Desktop { pub progman: Hwnd, pub defview: Hwnd, pub workerw: Hwnd, pub raised: bool }
 
-    unsafe extern "system" fn enum_defview(hwnd: Hwnd, lparam: isize) -> i32 {
-        let host = &mut *(lparam as *mut Hwnd);
-        let dv = FindWindowExW(hwnd, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
-        if dv != 0 { *host = hwnd; return 0; }
-        1
+    extern "system" fn enum_defview(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            let host = &mut *(lparam as *mut Hwnd);
+            let dv = FindWindowExW(hwnd, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
+            if dv != 0 { *host = hwnd; return 0; }
+            1
+        }
     }
 
     pub fn find_desktop() -> Desktop {

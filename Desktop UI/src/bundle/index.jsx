@@ -151200,10 +151200,10 @@ const IJ = [
               title="Minimize"
               aria-label="Minimize"
               onClick={() => window.electronAPI?.invoke("window-control", { action: "minimize" })}
-              className="w-[46px] h-full flex items-center justify-center text-white/65 hover:text-white hover:bg-white/10 transition-colors"
+              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors"
             >
-              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-                <path d="M2 7.5h7" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M3 9.5h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
             </button>
             <button
@@ -151211,10 +151211,10 @@ const IJ = [
               title="Maximize / restore"
               aria-label="Maximize or restore"
               onClick={() => window.electronAPI?.invoke("window-control", { action: "maximize" })}
-              className="w-[46px] h-full flex items-center justify-center text-white/65 hover:text-white hover:bg-white/10 transition-colors"
+              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors"
             >
-              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-                <rect x="2.4" y="2.4" width="6.2" height="6.2" rx="0.6" fill="none" stroke="currentColor" strokeWidth="1" />
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <rect x="3.2" y="3.2" width="7.6" height="7.6" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
               </svg>
             </button>
             <button
@@ -151222,10 +151222,10 @@ const IJ = [
               title="Close"
               aria-label="Close"
               onClick={() => window.electronAPI?.invoke("window-control", { action: "close" })}
-              className="w-[46px] h-full flex items-center justify-center text-white/65 hover:text-white hover:bg-[#e81123] transition-colors"
+              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-[#e81123] transition-colors"
             >
-              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-                <path d="M2.7 2.7l5.6 5.6M8.3 2.7l-5.6 5.6" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
             </button>
           </div>
