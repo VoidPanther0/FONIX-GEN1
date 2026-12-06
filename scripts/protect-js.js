@@ -65,6 +65,15 @@ function main() {
     if (!rel.endsWith('.js') || KEEP_PLAIN.some((re) => re.test(rel))) continue;
     const file = path.join(OUT, rel);
     try {
+      // Hide strings (URLs, keys, messages) before compiling: .jsc keeps literals readable.
+      try {
+        const hidden = JavaScriptObfuscator.obfuscate(fs.readFileSync(file, 'utf8'), {
+          target: 'node', compact: true, renameGlobals: false, stringArray: true,
+          stringArrayThreshold: 0.8, stringArrayEncoding: ['rc4'], stringArrayRotate: true,
+          stringArrayShuffle: true, selfDefending: false, debugProtection: false, sourceMap: false,
+        }).getObfuscatedCode();
+        fs.writeFileSync(file, hidden);
+      } catch (_) { /* keep original source for this file */ }
       bytenode.compileFile({ filename: file, output: file.replace(/\.js$/, '.jsc'), compileAsModule: true });
       fs.rmSync(file);
       compiled++;
@@ -92,7 +101,7 @@ function main() {
     simplify: true,
     renameGlobals: false,
     identifierNamesGenerator: 'hexadecimal',
-    identifiersPrefix: require('crypto').randomBytes(24).toString('hex'),
+    identifiersPrefix: 'f' + require('crypto').randomBytes(12).toString('hex'),
     stringArray: true,
     stringArrayThreshold: 0.75,
     stringArrayEncoding: ['base64'],

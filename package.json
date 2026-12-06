@@ -1,124 +1,134 @@
 {
-    "name":  "fonix",
-    "version":  "1.0.3",
-    "private":  true,
-    "description":  "Fonix desktop assistant",
-    "main":  "Stonic/main.js",
-    "scripts":  {
-                    "start":  "npm run build:ui \u0026\u0026 electron .",
-                    "start:old-ui":  "electron .",
-                    "build:ui":  "npm --prefix \"Stonic/Desktop UI\" run build",
-                    "postinstall":  "cd node_modules/better-sqlite3 && prebuild-install -r electron -t 34.5.8 --force",
-                    "test":  "node scripts/start.js test",
-                    "build:python-runtime":  "node scripts/start.js python-runtime",
-                    "build:voice-runtime":  "node scripts/start.js voice-runtime",
-                    "build:computer-runtime":  "node scripts/start.js computer-runtime",
-                    "build:python-embed":  "node scripts/start.js python-embed",
-                    "prebuild:win":  "npm run build:ui \u0026\u0026 node scripts/start.js prebuild \u0026\u0026 node scripts/protect-js.js",
-                    "build:win":  "electron-builder --win nsis --x64 --publish never",
-                    "postbuild:win":  "node -e \"require(\u0027fs\u0027).rmSync(\u0027.stage\u0027,{recursive:true,force:true})\""
-                },
-    "dependencies":  {
-                         "@google/genai":  "^1.41.0",
-                         "@jitsi/robotjs":  "^0.6.21",
-                         "axios":  "^1.13.6",
-                         "better-sqlite3":  "12.11.1",
-                         "bytenode":  "^1.5.7",
-                         "dotenv":  "^17.2.3",
-                         "electron-updater":  "^6.8.3",
-                         "exceljs":  "^4.4.0",
-                         "js-yaml":  "^4.3.2",
-                         "mammoth":  "^1.11.0",
-                         "mime-types":  "^3.0.2",
-                         "open":  "^11.0.0",
-                         "pdf-parse":  "^2.4.5",
-                         "screenshot-desktop":  "^1.15.3",
-                         "systeminformation":  "^5.31.1",
-                         "ws":  "^8.21.3"
-                     },
-    "devDependencies":  {
-                            "electron":  "^34.5.8",
-                            "electron-builder":  "^26.0.12",
-                            "javascript-obfuscator":  "^5.11.0"
-                        },
-    "build":  {
-                  "appId":  "com.fonix.ai",
-                  "productName":  "Fonix",
-                  "executableName":  "Fonix",
-                  "copyright":  "Fonix AI",
-                  "protocols":  [
-                                    {
-                                        "name":  "Fonix",
-                                        "schemes":  [
-                                                        "fonix"
-                                                    ]
-                                    }
-                                ],
-                  "directories":  {
-                                      "output":  "release"
-                                  },
-                  "files":  [
-                                {
-                                    "from":  ".stage/Stonic",
-                                    "to":  "Stonic",
-                                    "filter":  [
-                                                   "**/*"
-                                               ]
-                                },
-                                "resources/public/**/*",
-                                "scripts/**/*",
-                                "!scripts/protect-js.js",
-                                "!**/*.map",
-                                "package.json"
-                            ],
-                  "extraResources":  [
-                                         {
-                                             "from":  "resources",
-                                             "to":  ".",
-                                             "filter":  [
-                                                            "voice-runtime/**/*",
-                                                            "computer-runtime/**/*",
-                                                            "python-runtime/**/*",
-                                                            "python-embedded/**/*",
-                                                            "stonic-voice/**/*",
-                                                            "stonic-computer/**/*",
-                                                            "videos/**/*",
-                                                            "wake_word_bg.py",
-                                                            "swap-helper.exe",
-                                                            "elevate.exe",
-                                                            "stonic-gen3.marker"
-                                                        ]
-                                         }
-                                     ],
-                  "asar":  true,
-                  "electronFuses":  {
-                                        "runAsNode":  false,
-                                        "enableNodeOptionsEnvironmentVariable":  false,
-                                        "enableNodeCliInspectArguments":  false,
-                                        "enableCookieEncryption":  true,
-                                        "enableEmbeddedAsarIntegrityValidation":  true,
-                                        "onlyLoadAppFromAsar":  true
-                                    },
-                  "win":  {
-                              "target":  [
-                                             {
-                                                 "target":  "nsis",
-                                                 "arch":  [
-                                                              "x64"
-                                                          ]
-                                             }
-                                         ],
-                              "icon":  "Stonic/Desktop UI/public/logo.png",
-                              "artifactName":  "Fonix-Setup-${version}.${ext}"
-                          },
-                  "nsis":  {
-                               "oneClick":  false,
-                               "allowToChangeInstallationDirectory":  true,
-                               "createDesktopShortcut":  true,
-                               "createStartMenuShortcut":  true,
-                               "shortcutName":  "Fonix",
-                               "differentialPackage":  false
-                           },
-                  "compression":  "normal"
-              }
+  "name": "fonix",
+  "version": "1.0.3",
+  "private": true,
+  "description": "Fonix desktop assistant",
+  "main": "Stonic/main.js",
+  "scripts": {
+    "start": "npm run build:ui && electron .",
+    "start:old-ui": "electron .",
+    "build:ui": "npm --prefix \"Stonic/Desktop UI\" run build",
+    "postinstall": "cd node_modules/better-sqlite3 && prebuild-install -r electron -t 34.5.8 --force",
+    "test": "node scripts/start.js test",
+    "build:python-runtime": "node scripts/start.js python-runtime",
+    "build:voice-runtime": "node scripts/start.js voice-runtime",
+    "build:computer-runtime": "node scripts/start.js computer-runtime",
+    "build:python-embed": "node scripts/start.js python-embed",
+    "prebuild:win": "npm run build:ui && node scripts/start.js prebuild && node scripts/protect-js.js",
+    "build:win": "electron-builder --win nsis --x64 --publish never",
+    "postbuild:win": "node -e \"require('fs').rmSync('.stage',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@google/genai": "^1.41.0",
+    "@jitsi/robotjs": "^0.6.21",
+    "axios": "^1.13.6",
+    "better-sqlite3": "12.11.1",
+    "bytenode": "^1.5.7",
+    "dotenv": "^17.2.3",
+    "electron-updater": "^6.8.3",
+    "exceljs": "^4.4.0",
+    "js-yaml": "^4.3.2",
+    "mammoth": "^1.11.0",
+    "mime-types": "^3.0.2",
+    "open": "^11.0.0",
+    "pdf-parse": "^2.4.5",
+    "screenshot-desktop": "^1.15.3",
+    "systeminformation": "^5.31.1",
+    "ws": "^8.21.3"
+  },
+  "devDependencies": {
+    "electron": "^34.5.8",
+    "electron-builder": "^26.0.12",
+    "javascript-obfuscator": "^5.11.0"
+  },
+  "build": {
+    "appId": "com.fonix.ai",
+    "productName": "Fonix",
+    "executableName": "Fonix",
+    "copyright": "Fonix AI",
+    "protocols": [
+      {
+        "name": "Fonix",
+        "schemes": [
+          "fonix"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      {
+        "from": ".stage/Stonic",
+        "to": "Stonic",
+        "filter": [
+          "**/*"
+        ]
+      },
+      "resources/public/**/*",
+      "scripts/**/*",
+      "!scripts/protect-js.js",
+      "!**/*.map",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": ".",
+        "filter": [
+          "voice-runtime/**/*",
+          "computer-runtime/**/*",
+          "python-runtime/**/*",
+          "python-embedded/**/*",
+          "stonic-voice/**/*",
+          "stonic-computer/**/*",
+          "videos/**/*",
+          "wake_word_bg.py",
+          "swap-helper.exe",
+          "elevate.exe",
+          "stonic-gen3.marker",
+          "!**/__pycache__/**",
+          "!**/*.pdb",
+          "!**/*.md",
+          "!**/*.pyi"
+        ]
+      }
+    ],
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableCookieEncryption": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "Stonic/Desktop UI/public/logo.png",
+      "artifactName": "Fonix-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Fonix",
+      "differentialPackage": false,
+      "include": "build/installer.nsh"
+    },
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "removePackageScripts": true
+  }
 }

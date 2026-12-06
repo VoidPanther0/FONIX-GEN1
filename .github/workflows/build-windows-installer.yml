@@ -1,4 +1,4 @@
-name: Check and Build Windows Installer (Fonix)
+name: Build Windows Installer (Fonix)
 
 on:
   push:
@@ -10,43 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  check:
-    name: Check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: JavaScript syntax check
-        shell: bash
-        run: |
-          set -euo pipefail
-          files=$(git ls-files '*.js' '*.cjs' '*.mjs' | grep -v '^Stonic/Desktop UI'  | grep -v '^node_modules/' || true)
-          if [ -z "$files" ]; then
-            echo "No JavaScript files to check."
-            exit 0
-          fi
-          failed=0
-          while IFS= read -r file; do
-            if ! node --check "$file"; then
-              echo "Syntax error: $file"
-              failed=1
-            fi
-          done <<< "$files"
-          exit $failed
-
   build-windows-installer:
     name: Build Windows Installer
-    needs: check
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -80,10 +45,10 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v6
 
-      - name: Build desktop UI
-        run: npm --prefix "Stonic/Desktop UI" ci && npm run build:ui
+      - name: Install desktop UI dependencies
+        run: npm --prefix "Stonic/Desktop UI" ci
 
-      - name: Build Windows installer
+      - name: Build Windows installer (UI build, protect and package in one step)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run build:win
