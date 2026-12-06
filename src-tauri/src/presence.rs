@@ -86,7 +86,7 @@ mod win {
     pub const GWL_STYLE: i32 = -16;
     pub const GWL_EXSTYLE: i32 = -20;
     pub const WS_CHILD: i32 = 0x4000_0000;
-    pub const WS_POPUP: i32 = -0x8000_0000;
+    pub const WS_POPUP: i32 = i32::MIN;
     pub const WS_CAPTION: i32 = 0x00C0_0000;
     pub const WS_THICKFRAME: i32 = 0x0004_0000;
     pub const WS_EX_LAYERED: i32 = 0x0008_0000;
