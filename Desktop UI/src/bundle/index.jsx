@@ -118685,7 +118685,7 @@ function LX() {
 }
 const eKe = (x, t) => (x && Bg(x)?.[tZ(147)][t]) || "",
   tKe = "stonic_gen3",
-  xKe = "1.0.3",
+  xKe = "0.1.0",
   nKe = "Fonix AI - Your advanced desktop assistant.",
   aKe = "Fonix AI",
   sKe = "electron/main.js",
@@ -151194,13 +151194,41 @@ const IJ = [
             playClick={t}
             compact={!0}
           />
-          <div
-            className={s(483)}
-            style={{
-              width: 138 / i + "px",
-              marginLeft: s(506),
-            }}
-          />
+          <div className="flex items-center gap-0.5 ml-2 flex-none">
+            <button
+              type="button"
+              title="Minimize"
+              aria-label="Minimize"
+              onClick={() => window.electronAPI?.invoke("window-control", { action: "minimize" })}
+              className="w-[34px] h-[28px] flex items-center justify-center rounded-[6px] text-white/45 hover:text-white/90 hover:bg-white/10 transition-colors"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path d="M2 7h6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              title="Maximize / restore"
+              aria-label="Maximize or restore"
+              onClick={() => window.electronAPI?.invoke("window-control", { action: "maximize" })}
+              className="w-[34px] h-[28px] flex items-center justify-center rounded-[6px] text-white/45 hover:text-white/90 hover:bg-white/10 transition-colors"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <rect x="2.2" y="2.2" width="5.6" height="5.6" rx="0.6" fill="none" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              title="Close"
+              aria-label="Close"
+              onClick={() => window.electronAPI?.invoke("window-control", { action: "close" })}
+              className="w-[34px] h-[28px] flex items-center justify-center rounded-[6px] text-white/45 hover:text-white hover:bg-red-500/80 transition-colors"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
       </nav>
     );
@@ -167664,12 +167692,9 @@ const Un0 = [
             (h.stopPropagation(), e());
           }}
           onMouseDown={(h) => h[n(485)]()}
-          disabled={!a}
-          tabIndex={a ? 0 : -1}
-          aria-hidden={!a}
           title={n(488)}
           aria-label={n(488)}
-          className={n(501) + (a ? "opacity-100 scale-100" : n(493))}
+          className={n(501) + "opacity-100 scale-100"}
         >
           <JE
             size={16}

@@ -1,6 +1,6 @@
 [package]
 name = "fonix"
-version = "1.0.3"
+version = "0.1.0"
 description = "Fonix desktop assistant"
 edition = "2021"
 rust-version = "1.77"
