@@ -64,7 +64,10 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
 
 #[tauri::command]
 pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, args: Vec<Value>) -> Result<Value, String> {
-    match dispatch(&app, &window, &channel, &args) {
+    if let Some(r) = dispatch(&app, &window, &channel, &args) {
+        return r;
+    }
+    match crate::account::dispatch(&channel, &args).await {
         Some(r) => r,
         None => Err(format!("No handler registered for '{channel}'")),
     }

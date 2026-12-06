@@ -2,12 +2,21 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Main Fonix window (UI served from the local loopback server)",
-  "windows": ["main"],
-  "remote": { "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"] },
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
+  },
   "permissions": [
     "core:default",
     "core:event:default",
     "core:window:allow-start-dragging",
-    "core:window:allow-toggle-maximize"
+    "core:window:allow-toggle-maximize",
+    "allow-ipc-invoke",
+    "allow-ipc-send"
   ]
 }

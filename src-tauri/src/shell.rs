@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::Color;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 use crate::{ipc, ui_server};
@@ -17,7 +17,6 @@ const QUIET_LAUNCH_ARG: &str = "--stonic-startup";
 pub struct AppState {
     pub port: u16,
     quiet: Mutex<bool>,
-    pub pending_link: Mutex<Option<String>>,
     quit_approved: Mutex<bool>,
 }
 
@@ -61,11 +60,12 @@ pub fn hide_to_background(app: &AppHandle) {
 }
 
 fn handle_deep_link(app: &AppHandle, url: String) {
-    // The auth handler (Stonic/main/ipc/app-handlers.js handleAuthDeepLink) is ported in the
-    // account stage; until then the link is held in state and surfaced to the UI as an event.
-    *app.state::<AppState>().pending_link.lock().unwrap() = Some(url.clone());
-    let _ = app.emit("auth-deep-link", url);
-    show_main_window(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if crate::account::handle_auth_deep_link(&app, &url).await {
+            show_main_window(&app);
+        }
+    });
 }
 
 fn create_window(app: &AppHandle, quiet: bool) -> tauri::Result<()> {
@@ -139,7 +139,6 @@ pub fn run() {
             app.manage(AppState {
                 port,
                 quiet: Mutex::new(quiet),
-                pending_link: Mutex::new(None),
                 quit_approved: Mutex::new(false),
             });
 
