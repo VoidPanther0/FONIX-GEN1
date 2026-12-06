@@ -372,6 +372,23 @@ pub async fn dispatch(
     }
 }
 
+/// Watches the main window's minimized state (Tauri has no minimize event) and
+/// shows/hides the floating overlay accordingly. Called once from the shell.
+pub fn boot(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let mut was_minimized = main_minimized(&handle);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            let minimized = main_minimized(&handle);
+            if minimized != was_minimized {
+                was_minimized = minimized;
+                on_main_window_event(&handle);
+            }
+        }
+    });
+}
+
 /// Quiet start: the main window is hidden and the floating presence is the face.
 pub fn set_background(app: &AppHandle, on: bool) {
     {
@@ -390,6 +407,17 @@ pub fn handle_lock(app: &AppHandle) {
         s.want_overlay = false;
     }
     sync_overlay(app);
+}
+
+/// The Windows session was unlocked again: bring the floating presence back if
+/// the app is still in the background or minimized.
+pub fn resume_after_unlock(app: &AppHandle) {
+    let (background, enabled) = { let s = lock(); (s.background, s.prefs.enabled) };
+    if background {
+        present_for_background(app);
+    } else if enabled && main_minimized(app) {
+        on_main_window_event(app);
+    }
 }
 
 pub fn shutdown(app: &AppHandle) {

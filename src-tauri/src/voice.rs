@@ -507,6 +507,16 @@ fn ensure_engine(app: &AppHandle) -> Result<(), Value> {
     }
 }
 
+/// Waiting for the engine can take minutes (cold disk + antivirus): keep it off
+/// the async runtime, like Electron's promise kept the main process free.
+async fn ensure_engine_async(app: &AppHandle) -> Result<(), Value> {
+    let handle = app.clone();
+    match tauri::async_runtime::spawn_blocking(move || ensure_engine(&handle)).await {
+        Ok(result) => result,
+        Err(e) => Err(json!({ "code": "engine_failed", "message": e.to_string() })),
+    }
+}
+
 async fn request(method: &str, route: &str, body: Value) -> (u16, Value) {
     let (port, token) = {
         let e = elock();
@@ -647,7 +657,7 @@ async fn start(app: &AppHandle, args: &Map<String, Value>) -> Value {
     let missing = missing_keys(&config);
     let character = args.get("character").cloned().unwrap_or(Value::Null);
     let agent = args.get("agent").cloned().unwrap_or(Value::Null);
-    if let Err(e) = ensure_engine(app) {
+    if let Err(e) = ensure_engine_async(app).await {
         return json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")), "message": e.get("message").cloned().unwrap_or(json!("")), "missing": missing });
     }
     let starting = !clean(character.get("prompt").and_then(|v| v.as_str()).unwrap_or(""), MAX_PROMPT_CHARS).is_empty();
@@ -690,7 +700,7 @@ async fn work_task(app: &AppHandle, args: &Map<String, Value>) -> Value {
     let provider = provider(&config);
     if !acts(&config, &provider) { return json!({ "ok": false, "code": "brain_not_claude" }); }
     if brain_key(&config, &provider).is_empty() { return json!({ "ok": false, "code": format!("{provider}_key_missing") }); }
-    if let Err(e) = ensure_engine(app) {
+    if let Err(e) = ensure_engine_async(app).await {
         return json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) });
     }
     let mut payload = engine_payload(&config, &Value::Null, &Value::Null);
@@ -869,7 +879,7 @@ pub async fn dispatch(
             let config = read_config();
             let key = if draft.is_empty() { brain_key(&config, provider) } else { draft };
             if key.is_empty() { return Some(Ok(json!({ "ok": false, "code": format!("{provider}_key_missing") }))); }
-            if let Err(e) = ensure_engine(app) {
+            if let Err(e) = ensure_engine_async(app).await {
                 return Some(Ok(json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) })));
             }
             let (_, data) = request("POST", "/beta/models", json!({ "provider": provider, "key": key })).await;
@@ -907,7 +917,7 @@ pub async fn dispatch(
             let provider = provider(&config);
             if !acts(&config, &provider) { json!({ "ok": true, "warmed": false, "code": "brain_not_claude" }) }
             else if brain_key(&config, &provider).is_empty() { json!({ "ok": true, "warmed": false, "code": format!("{provider}_key_missing") }) }
-            else { match ensure_engine(app) { Ok(()) => json!({ "ok": true, "warmed": true }), Err(e) => json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) }) } }
+            else { match ensure_engine_async(app).await { Ok(()) => json!({ "ok": true, "warmed": true }), Err(e) => json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) }) } }
         }
         "voice-beta:work-idle" => json!({ "ok": true }),
         "voice-beta:work-stop" => {
@@ -934,7 +944,7 @@ pub async fn dispatch(
             if !has_access() { return Some(Ok(json!({ "ok": false, "code": "no_access" }))); }
             let run = obj.get("run").and_then(|v| v.as_str()).unwrap_or("");
             if !valid_id(run) { return Some(Ok(json!({ "ok": false, "code": "bad_request" }))); }
-            if let Err(e) = ensure_engine(app) {
+            if let Err(e) = ensure_engine_async(app).await {
                 return Some(Ok(json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) })));
             }
             let config = read_config();
@@ -956,7 +966,7 @@ pub async fn dispatch(
         }
         "voice-beta:visual-warm" => {
             if !has_access() { return Some(Ok(json!({ "ok": false, "code": "no_access" }))); }
-            if let Err(e) = ensure_engine(app) {
+            if let Err(e) = ensure_engine_async(app).await {
                 return Some(Ok(json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) })));
             }
             let config = read_config();
@@ -972,7 +982,7 @@ pub async fn dispatch(
             if !has_access() { return Some(Ok(json!({ "ok": false, "code": "no_access" }))); }
             let run = obj.get("run").and_then(|v| v.as_str()).unwrap_or("");
             if !valid_id(run) { return Some(Ok(json!({ "ok": false, "code": "bad_request" }))); }
-            if let Err(e) = ensure_engine(app) {
+            if let Err(e) = ensure_engine_async(app).await {
                 return Some(Ok(json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) })));
             }
             let config = read_config();
@@ -995,7 +1005,7 @@ pub async fn dispatch(
             if !has_access() { return Some(Ok(json!({ "ok": false, "code": "no_access" }))); }
             let run = obj.get("run").and_then(|v| v.as_str()).unwrap_or("");
             if !valid_id(run) { return Some(Ok(json!({ "ok": false, "code": "bad_request" }))); }
-            if let Err(e) = ensure_engine(app) {
+            if let Err(e) = ensure_engine_async(app).await {
                 return Some(Ok(json!({ "ok": false, "code": e.get("code").cloned().unwrap_or(json!("engine_failed")) })));
             }
             let config = read_config();

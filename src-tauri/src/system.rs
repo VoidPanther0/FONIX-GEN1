@@ -1208,7 +1208,8 @@ fn read_file_content(path: &Path) -> Value {
         };
     }
     if ["doc", "xls", "ppt", "pptx"].contains(&ext.as_str()) {
-        return err(&format!("Reading .{ext} files is not available in the Tauri build yet."));
+        // Electron's readers only handled pdf/docx/xlsx; these were the binary fallback there too.
+        return json!({ "content": format!("[Binary/Image File: {}]. The content of this file is visual or binary.", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()) });
     }
     let text_exts = ["txt", "md", "json", "js", "ts", "tsx", "css", "html", "py", "rs", "csv", "log", "ini", "toml", "yaml", "yml", "xml"];
     let is_text = text_exts.contains(&ext.as_str());

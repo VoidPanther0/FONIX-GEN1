@@ -15,7 +15,8 @@ the `ipc_invoke` / `ipc_send` Tauri commands. There is no Node process at runtim
    error; it must not crash the app.
 4. **Match the Electron JSON contract.** The React bundle was written against the
    JavaScript return shapes. Port the exact field names and defaults. Read the
-   original JS in `../../Stonic/**` first.
+   original JS first (the Electron tree now lives as a backup in
+   `C:\Users\sachi\Desktop\Stonic`; the web app is `../Fonix Ai Webside`).
 5. **Files stay where Electron kept them** (`%APPDATA%\Fonix_Gen1`, `%APPDATA%\Fonix`,
    `Documents\Fonix Data`). Existing users must keep their data.
 6. **Blocking work** (process spawn, big file walks, screenshots) must not block the
@@ -88,3 +89,24 @@ final message; the integrator wires lifecycle hooks.
 isolation as far as possible. Because sibling modules are written in parallel, a
 full check may fail on files you do not own; report your own file's errors only.
 Run `node --check` on no files — this is Rust.
+
+## Current status
+
+Every channel in the preload allowlist has a Rust handler. `FONIX_IPC_TRACE=1`
+prints each channel and its outcome, and `ipc.rs` still logs any channel that
+falls through to a safe default.
+
+| Area | State |
+|---|---|
+| account, local data, system, desktop control, file memory, skills, Face Lock, fetch/search, updater | ported |
+| awareness | ported: Win32 senses, diary timeline, multi-day ledger, screenshot, log |
+| computer use | ported: sidecar supervisor + Python HUD overlay |
+| presence | floating overlay ported; the living wallpaper needs the native WorkerW helper (not ported, reported `unsupported`) |
+| gesture | HUD window + Win32 mouse/keyboard motor + Ctrl+Alt+G |
+| push-to-talk | `RegisterHotKey` thread + hold/tap/release machine |
+| wake word | Python listener process + restart backoff |
+| voice beta | engine process, HTTP routes, events, settings; Cloud gateway stays unavailable (as in Electron) |
+| visual memory | photo album + face store (image work through System.Drawing) |
+| media | YouTube search/open + Windows media control; TikTok/Instagram search falls back to YouTube |
+| memory core | JSON store with the same fields; simplified ranking and no LLM digest/consolidation jobs |
+| remote control | state/lifecycle contract; the Realtime relay is refused (`remote_relay_unavailable`) like Electron without its backend |

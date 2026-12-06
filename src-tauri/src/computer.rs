@@ -1,17 +1,19 @@
-//! Computer use (Agent S3 sidecar) — port of `Stonic/services/computer-manager.js`
-//! and `Stonic/main/ipc/computer-handlers.js`.
+//! Computer use (Agent S3 sidecar) — port of `Stonic/services/computer-manager.js`,
+//! `computer-overlay.js` and `Stonic/main/ipc/computer-handlers.js`.
 //!
 //! The sidecar is `resources/stonic-computer/runner.py` on the bundled
 //! computer-runtime Python. It speaks JSON lines over stdin/stdout; this module
 //! owns the process, the task queue, the result history and the
-//! `computer:event` stream the renderer HUD reads. The Python HUD window
-//! (`overlay_hud.py`) is not spawned, so the on-screen glow is missing while
-//! the agent itself runs unchanged.
+//! `computer:event` stream the renderer HUD reads. The on-screen glow / HUD is
+//! the separate Python process `overlay_hud.py` (a layered window that a
+//! screenshot never sees), fed with the reduced state of those events and able
+//! to send "stop" back.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
@@ -23,6 +25,10 @@ const DEFAULT_MAX_STEPS: i64 = 40;
 const HARD_MAX_STEPS: i64 = 120;
 const RESULT_HISTORY: usize = 30;
 const STOP_GRACE_MS: u64 = 5_000;
+const OVERLAY_LINGER_MS: u64 = 6_000;
+const OVERLAY_LEAVE_MS: u64 = 450;
+const OVERLAY_IDLE_MS: i64 = 15 * 60 * 1000;
+const OVERLAY_HISTORY_MAX: usize = 40;
 
 struct Config {
     base_url: String,
@@ -153,6 +159,7 @@ fn status() -> Value {
 
 fn broadcast(app: &AppHandle, ev: &Value) {
     util::emit(app, "computer:event", ev.clone());
+    overlay_event(app, ev);
 }
 
 fn send(s: &mut State, msg: &Value) -> bool {
@@ -488,6 +495,298 @@ fn configure(args: &serde_json::Map<String, Value>) -> Value {
     json!({ "ok": true, "configured": !s.config.base_url.is_empty() && !s.config.api_key.is_empty() })
 }
 
+// ── on-screen HUD (computer-overlay.js) ────────────────────────────────────
+//
+// A separate Python process draws the glow / comet / HUD as a layered window
+// (screenshots never see it). We reduce the sidecar events into its state and
+// feed it over stdin; its "stop" (Esc guard, Ctrl+Alt+Esc, HUD) comes back here.
+
+struct Overlay {
+    stdin: Option<ChildStdin>,
+    pid: u32,
+    ready: bool,
+    state: Value,
+    last_event_at: i64,
+    generation: u64,
+}
+
+fn overlay() -> &'static Mutex<Overlay> {
+    static O: OnceLock<Mutex<Overlay>> = OnceLock::new();
+    O.get_or_init(|| Mutex::new(Overlay {
+        stdin: None, pid: 0, ready: false, state: json!({ "phase": "idle" }),
+        last_event_at: 0, generation: 0,
+    }))
+}
+
+fn olock() -> std::sync::MutexGuard<'static, Overlay> { overlay().lock().unwrap_or_else(|e| e.into_inner()) }
+
+fn voice_python() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("STONIC_VOICE_PYTHON") {
+        let p = PathBuf::from(custom);
+        if p.exists() { return Some(p); }
+    }
+    let bases = [
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())),
+        std::env::current_dir().ok(),
+    ];
+    for base in bases.into_iter().flatten() {
+        for root in [base.join("voice-runtime"), base.join("resources").join("voice-runtime")] {
+            let p = root.join("venv").join("Scripts").join("python.exe");
+            if p.exists() { return Some(p); }
+        }
+    }
+    None
+}
+
+fn overlay_script() -> Option<PathBuf> {
+    let runner = runner_script()?;
+    let script = runner.parent()?.join("overlay_hud.py");
+    if script.exists() { Some(script) } else { None }
+}
+
+fn write_overlay_state(o: &mut Overlay) {
+    if !o.ready { return; }
+    if let Some(stdin) = o.stdin.as_mut() {
+        let _ = writeln!(stdin, "{}", json!({ "cmd": "state", "state": o.state }));
+        let _ = stdin.flush();
+    }
+}
+
+fn ensure_overlay(app: &AppHandle) {
+    {
+        let o = olock();
+        if o.stdin.is_some() { return; }
+    }
+    let (Some(python), Some(script)) = (python_path().or_else(voice_python), overlay_script()) else {
+        return;
+    };
+    let mut cmd = Command::new(&python);
+    cmd.arg(&script)
+        .current_dir(script.parent().unwrap_or(std::path::Path::new(".")))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUNBUFFERED", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { eprintln!("[Overlay] spawn failed: {e}"); return; }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdin = child.stdin.take();
+    let generation = {
+        let mut o = olock();
+        o.stdin = stdin;
+        o.pid = child.id();
+        o.ready = false;
+        o.last_event_at = util::now_ms_i64();
+        o.generation += 1;
+        o.generation
+    };
+    if let Some(out) = stdout {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                on_overlay_line(&handle, generation, &line);
+            }
+        });
+    }
+    if let Some(err) = stderr {
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() { eprintln!("[Overlay/py] {line}"); }
+            }
+        });
+    }
+    // Idle shutdown: 15 minutes with nothing to show.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let stale = {
+            let o = olock();
+            if o.generation != generation { return; }
+            o.ready && util::now_ms_i64() - o.last_event_at > OVERLAY_IDLE_MS
+                && o.state.get("phase").and_then(|v| v.as_str()) == Some("idle")
+        };
+        if stale { kill_overlay(); return; }
+    });
+}
+
+fn on_overlay_line(app: &AppHandle, generation: u64, line: &str) {
+    let Ok(ev) = serde_json::from_str::<Value>(line) else {
+        eprintln!("[Overlay/py] {line}");
+        return;
+    };
+    match ev.get("event").and_then(|v| v.as_str()).unwrap_or("") {
+        "ready" => {
+            let mut o = olock();
+            if o.generation != generation { return; }
+            o.ready = true;
+            write_overlay_state(&mut o);
+        }
+        "stop" => {
+            let id = {
+                let o = olock();
+                if o.generation != generation { return; }
+                ev.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| o.state.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_default()
+            };
+            eprintln!("[Overlay] stop ({}) — task {}", ev.get("via").and_then(|v| v.as_str()).unwrap_or("hud"), if id.is_empty() { "?" } else { &id });
+            stop_task(app, &id);
+        }
+        "error" => eprintln!("[Overlay/py] error: {}", ev.get("message").and_then(|v| v.as_str()).unwrap_or("")),
+        _ => {}
+    }
+}
+
+fn kill_overlay() {
+    let (pid, mut stdin) = {
+        let mut o = olock();
+        o.generation += 1;
+        o.ready = false;
+        o.state = json!({ "phase": "idle" });
+        (o.pid, o.stdin.take())
+    };
+    if let Some(stdin) = stdin.as_mut() {
+        let _ = writeln!(stdin, "{}", json!({ "cmd": "shutdown" }));
+        let _ = stdin.flush();
+    }
+    {
+        let mut o = olock();
+        o.pid = 0;
+    }
+    if pid != 0 { kill_tree(pid); }
+}
+
+fn kill_tree(pid: u32) {
+    let mut cmd = util::hidden("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    let _ = cmd.output();
+}
+
+fn overlay_event(app: &AppHandle, ev: &Value) {
+    let kind = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
+    if kind.is_empty() { return; }
+    let now = util::now_ms_i64();
+    let mut hide_now = false;
+    let mut schedule_hide = false;
+    {
+        let mut o = olock();
+        o.last_event_at = now;
+        let phase = o.state.get("phase").and_then(|v| v.as_str()).unwrap_or("idle").to_string();
+        let state_id = o.state.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let ev_id = ev.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let same = ev_id.is_empty() || state_id.is_empty() || ev_id == state_id;
+        let mut next = o.state.clone();
+        if !next.is_object() { next = json!({ "phase": "idle" }); }
+        match kind {
+            "task_queued" => {
+                next = json!({
+                    "phase": "starting",
+                    "id": ev_id,
+                    "task": ev.get("task").cloned().unwrap_or(json!("")),
+                    "source": ev.get("source").cloned().unwrap_or(json!("unknown")),
+                    "maxSteps": ev.get("max_steps").cloned().unwrap_or(json!(0)),
+                    "step": 0,
+                    "startedAt": now,
+                    "history": [],
+                });
+            }
+            "task_starting" => {
+                if phase == "starting" && same { next["loadingFor"] = ev.get("elapsed").cloned().unwrap_or(json!(0)); }
+            }
+            "task_started" => {
+                if phase != "idle" && same {
+                    next["phase"] = json!("running");
+                    if !ev_id.is_empty() { next["id"] = json!(ev_id); }
+                    if let Some(m) = ev.get("max_steps") { next["maxSteps"] = m.clone(); }
+                }
+            }
+            "step" => {
+                if phase != "idle" && same {
+                    next["phase"] = json!(if phase == "stopping" { "stopping" } else { "running" });
+                    for key in ["step", "thought", "action"] {
+                        if let Some(v) = ev.get(key) { next[key] = v.clone(); }
+                    }
+                    if let Some(m) = ev.get("max_steps") { next["maxSteps"] = m.clone(); }
+                    let started = next.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(now);
+                    let mut history = next.get("history").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    history.push(json!({
+                        "step": ev.get("step").cloned().unwrap_or(json!(0)),
+                        "thought": ev.get("thought").cloned().unwrap_or(json!("")),
+                        "action": ev.get("action").cloned().unwrap_or(json!("")),
+                        "at": (now - started).max(0),
+                    }));
+                    if history.len() > OVERLAY_HISTORY_MAX {
+                        let extra = history.len() - OVERLAY_HISTORY_MAX;
+                        history.drain(0..extra);
+                    }
+                    next["history"] = json!(history);
+                }
+            }
+            "stopping" => {
+                if phase != "idle" && phase != "done" { next["phase"] = json!("stopping"); }
+            }
+            "task_done" => {
+                if phase != "idle" && same {
+                    next["phase"] = json!("done");
+                    next["status"] = ev.get("status").cloned().unwrap_or(Value::Null);
+                    next["summary"] = ev.get("summary").cloned().unwrap_or(Value::Null);
+                    next["steps"] = ev.get("steps").cloned().or_else(|| next.get("step").cloned()).unwrap_or(json!(0));
+                    next["finishedAt"] = json!(now);
+                    schedule_hide = true;
+                }
+            }
+            "process_exit" => {
+                if phase != "done" && phase != "idle" { hide_now = true; }
+            }
+            _ => {}
+        }
+        o.state = next;
+    }
+    if hide_now {
+        let mut o = olock();
+        o.state = json!({ "phase": "idle" });
+        if let Some(stdin) = o.stdin.as_mut() {
+            let _ = writeln!(stdin, "{}", json!({ "cmd": "hide" }));
+            let _ = stdin.flush();
+        }
+        return;
+    }
+    ensure_overlay(app);
+    {
+        let mut o = olock();
+        write_overlay_state(&mut o);
+    }
+    if schedule_hide {
+        let generation = olock().generation;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(OVERLAY_LINGER_MS - OVERLAY_LEAVE_MS));
+            {
+                let mut o = olock();
+                if o.generation != generation { return; }
+                o.state["leaving"] = json!(true);
+                write_overlay_state(&mut o);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(OVERLAY_LEAVE_MS));
+            {
+                let mut o = olock();
+                if o.generation != generation { return; }
+                o.state = json!({ "phase": "idle" });
+                if let Some(stdin) = o.stdin.as_mut() {
+                    let _ = writeln!(stdin, "{}", json!({ "cmd": "hide" }));
+                    let _ = stdin.flush();
+                }
+            }
+        });
+    }
+}
+
 pub async fn dispatch(
     app: &AppHandle,
     _window: &WebviewWindow,
@@ -513,6 +812,7 @@ pub async fn dispatch(
 }
 
 pub fn shutdown() {
+    kill_overlay();
     let mut s = lock();
     kill_child(&mut s, "app quit");
 }

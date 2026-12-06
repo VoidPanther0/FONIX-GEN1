@@ -56,6 +56,38 @@ pub fn now_ms() -> u128 {
 
 pub fn now_ms_i64() -> i64 { now_ms() as i64 }
 
+/// Seconds east of UTC (DST included), read from Windows once per run.
+pub fn local_offset_seconds() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        powershell("(Get-Date).Offset.TotalSeconds", None, false)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|secs| secs as i64)
+            .unwrap_or(0)
+    })
+}
+
+/// Local calendar fields for an epoch-ms value: (year, month, day, hour, minute, second).
+pub fn local_parts(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let local = ms + local_offset_seconds() * 1000;
+    let secs = local.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32)
+}
+
+/// Days since 1970-01-01 for a civil date (inverse of `civil_from_days`).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m as i64 - 3 } else { m as i64 + 9 };
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 pub fn now_iso() -> String {
     let secs = (now_ms() / 1000) as i64;
     let days = secs.div_euclid(86_400);

@@ -264,6 +264,7 @@ pub fn run() {
 
             create_window(&handle, quiet)?;
             create_tray(&handle)?;
+            crate::presence::boot(&handle);
             if quiet {
                 crate::presence::set_background(&handle, true);
             }
@@ -277,6 +278,10 @@ pub fn run() {
                     let locked = crate::awareness::session_locked();
                     if locked && !was_locked {
                         crate::facelock::lock_on_system(&watch, "system-lock");
+                        crate::gesture::handle_lock(&watch);
+                        crate::presence::handle_lock(&watch);
+                    } else if !locked && was_locked {
+                        crate::presence::resume_after_unlock(&watch);
                     }
                     was_locked = locked;
                 }
