@@ -62,13 +62,56 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
     }
 }
 
+/// Graceful defaults for channels whose Electron service is not ported to
+/// Rust yet (voice/computer/memory/facelock/awareness/gesture/presence/
+/// desktop-control…). Returning a paused/empty shape keeps the UI alive
+/// instead of rejecting every call; each channel is logged once so the
+/// remaining port work stays visible. `None` = really unknown → error.
+fn fallback(channel: &str) -> Option<Value> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let first = SEEN.get_or_init(|| Mutex::new(HashSet::new()))
+        .lock().map(|mut s| s.insert(channel.to_string())).unwrap_or(false);
+    if first {
+        eprintln!("[Fonix][ipc] not ported to Tauri yet, answering with a safe default: {channel}");
+    }
+    let not_ported = || json!({ "success": false, "ok": false, "error": crate::system::NOT_PORTED, "code": "tauri_not_ported", "running": false });
+    Some(match channel {
+        "check-for-updates" => json!({ "status": "not-available" }),
+        "install-update" => json!({ "success": false, "error": "UPDATER_UNAVAILABLE" }),
+        "download-update" => json!({ "success": false, "error": crate::system::NOT_PORTED }),
+        "get-wake-word-enabled" => json!(false),
+        "set-wake-word-enabled" | "set-wake-word-name" => not_ported(),
+        "memory:status" => json!({ "success": true, "ready": false, "enabled": false, "running": false, "status": "not_available" }),
+        "facelock:status" => json!({ "supported": false, "enabled": false, "locked": false, "enrolled": false }),
+        "computer:status" => json!({ "success": true, "running": false, "status": "idle" }),
+        "voice-beta:status" => json!({ "success": true, "running": false, "ready": false }),
+        "remote-control-status" => json!({ "success": true, "running": false }),
+        _ if channel.contains("get-state") => json!({ "success": true, "enabled": false, "running": false, "started": false }),
+        _ if channel.ends_with(":list") || channel.ends_with("get-all") || channel.starts_with("load-") => json!([]),
+        _ if channel.contains("get-config") => json!({}),
+        _ if channel.contains(':') || channel.contains('-') => not_ported(),
+        _ => return None,
+    })
+}
+
 #[tauri::command]
 pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, args: Vec<Value>) -> Result<Value, String> {
     if let Some(r) = dispatch(&app, &window, &channel, &args) {
         return r;
     }
-    match crate::account::dispatch(&channel, &args).await {
-        Some(r) => r,
+    if let Some(r) = crate::account::dispatch(&channel, &args).await {
+        return r;
+    }
+    if let Some(r) = crate::localdata::dispatch(&channel, &args).await {
+        return r;
+    }
+    if let Some(r) = crate::system::dispatch(&app, &window, &channel, &args).await {
+        return r;
+    }
+    match fallback(&channel) {
+        Some(v) => Ok(v),
         None => Err(format!("No handler registered for '{channel}'")),
     }
 }

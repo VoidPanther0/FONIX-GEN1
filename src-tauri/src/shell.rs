@@ -16,6 +16,7 @@ const QUIET_LAUNCH_ARG: &str = "--stonic-startup";
 
 pub struct AppState {
     pub port: u16,
+    pub media_dir: PathBuf,
     quiet: Mutex<bool>,
     quit_approved: Mutex<bool>,
 }
@@ -138,9 +139,11 @@ pub fn run() {
                 eprintln!("[Fonix] UI build not found at {} — run `npm run build:ui` first.", dist.display());
             }
             let media = resolve_dir(&handle, "videos", "../resources/videos");
+            let media_dir = media.clone();
             let port = ui_server::start(dist, media)?;
             app.manage(AppState {
                 port,
+                media_dir,
                 quiet: Mutex::new(quiet),
                 quit_approved: Mutex::new(false),
             });

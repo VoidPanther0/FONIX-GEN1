@@ -30,7 +30,7 @@ fn now_ms() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_
 
 // ── worker (website API) client ──────────────────────────────────────────────
 
-fn api_base() -> String {
+pub(crate) fn api_base() -> String {
     let raw = std::env::var("STONIC_API_BASE").unwrap_or_else(|_| DEFAULT_API_BASE.to_string());
     let raw = raw.trim().trim_end_matches('/').to_string();
     let lower = raw.to_ascii_lowercase();
@@ -76,7 +76,7 @@ fn session_cell() -> &'static Mutex<(bool, Option<Value>)> {
     S.get_or_init(|| Mutex::new((false, None)))
 }
 
-fn load_session() -> Option<Value> {
+pub(crate) fn load_session() -> Option<Value> {
     let mut g = session_cell().lock().unwrap();
     if !g.0 {
         g.0 = true;
@@ -149,7 +149,7 @@ async fn refresh_session() -> Result<Value, RefreshError> {
     Ok(next)
 }
 
-async fn ensure_fresh_session() -> Option<Value> {
+pub(crate) async fn ensure_fresh_session() -> Option<Value> {
     let current = load_session()?;
     if s(&current, "access_token").is_empty() { return None; }
     if current.get("expires_at").and_then(|v| v.as_f64()).map(|e| e - now_ms() as f64 > 120_000.0).unwrap_or(false) {
@@ -207,7 +207,7 @@ fn last_envelope() -> &'static Mutex<Value> {
 
 /// The Worker's /api/me/entitlement answer is the ONLY source of truth for access.
 /// Any failure (offline, 401, bad answer) means "not approved": fail closed.
-async fn access_envelope() -> Value {
+pub(crate) async fn access_envelope() -> Value {
     let Some(current) = ensure_fresh_session().await.filter(|c| c.get("user").map(|u| !u.is_null()).unwrap_or(false)) else {
         *last_envelope().lock().unwrap() = json!({ "approved": false });
         return json!({ "success": false, "approved": false, "error": "Not signed in." });
@@ -389,6 +389,67 @@ pub async fn dispatch(channel: &str, args: &[Value]) -> Option<Result<Value, Str
         "auth-stop-callback-server" => { *pending().lock().unwrap() = None; json!({ "success": true }) }
         "access-check" | "access-get-envelope" => access_envelope().await,
         "license-passed" => Value::Bool(access_envelope().await.get("approved") == Some(&Value::Bool(true))),
+        "license-activate" => {
+            let key = match args.first() {
+                Some(Value::Object(o)) => o.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                Some(v) => v.as_str().unwrap_or("").trim().to_string(),
+                None => String::new(),
+            };
+            let valid = (8..=64).contains(&key.len())
+                && key.bytes().next().map(|b| b.is_ascii_alphanumeric()).unwrap_or(false)
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            if !valid {
+                json!({ "success": false, "ok": false, "code": "invalid_key", "message": "That license key is not valid. Check it and try again." })
+            } else {
+                match ensure_fresh_session().await {
+                    None => json!({ "success": false, "ok": false, "code": "not_signed_in", "message": "Please sign in again." }),
+                    Some(cur) => {
+                        let device_id = safe_device_id(&machine_id());
+                        let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into());
+                        let r = worker_request("/api/license/activate", "POST", Some(json!({ "key": key, "deviceId": device_id, "deviceName": device_name })), Some(s(&cur, "access_token")), &[]).await;
+                        match r.data.as_ref().and_then(|d| d.get("code")).and_then(|c| c.as_str()) {
+                            Some(code) => {
+                                let ok = r.data.as_ref().and_then(|d| d.get("ok")).and_then(|v| v.as_bool()).unwrap_or(false);
+                                json!({ "success": ok, "ok": ok, "code": code, "plan": r.data.as_ref().and_then(|d| d.get("plan")).cloned().unwrap_or(Value::Null), "message": r.data.as_ref().and_then(|d| d.get("message")).and_then(|m| m.as_str()).unwrap_or("") })
+                            }
+                            None if r.status == 0 => json!({ "success": false, "ok": false, "code": "network", "message": "Could not reach the Fonix server." }),
+                            None => json!({ "success": false, "ok": false, "code": "unavailable", "message": "Activation is not available right now. Please try again later." }),
+                        }
+                    }
+                }
+            }
+        }
+        "license-status" => {
+            let device_id = safe_device_id(&machine_id());
+            let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into());
+            let base = json!({ "success": false, "active": false, "deviceMatch": false, "deviceId": device_id, "deviceName": device_name, "device": { "id": device_id, "name": device_name } });
+            match ensure_fresh_session().await {
+                None => base,
+                Some(cur) => {
+                    let path = format!("/api/license/status?deviceId={}", urlenc(&device_id));
+                    let r = worker_request(&path, "GET", None, Some(s(&cur, "access_token")), &[]).await;
+                    match (&r.data, r.ok) {
+                        (Some(d), true) => json!({
+                            "success": true, "active": d.get("active").and_then(|v| v.as_bool()).unwrap_or(false),
+                            "deviceMatch": d.get("deviceMatch").and_then(|v| v.as_bool()).unwrap_or(false),
+                            "plan": d.get("plan").cloned().unwrap_or(Value::Null),
+                            "keyHint": d.get("keyHint").cloned().unwrap_or(Value::Null),
+                            "licenseKey": d.get("licenseKey").cloned().unwrap_or(Value::Null),
+                            "deviceId": device_id, "deviceName": d.get("deviceName").and_then(|v| v.as_str()).unwrap_or(&device_name),
+                            "device": { "id": device_id, "name": d.get("deviceName").and_then(|v| v.as_str()).unwrap_or(&device_name) },
+                        }),
+                        _ => base,
+                    }
+                }
+            }
+        }
+        "stonic-cloud-token" => match ensure_fresh_session().await {
+            None => json!({ "success": false, "error": "Not signed in." }),
+            Some(cur) => json!({
+                "success": true, "token": s(&cur, "access_token"), "refreshToken": s(&cur, "refresh_token"),
+                "baseUrl": SUPABASE_URL, "email": cur.get("user").and_then(|u| u.get("email")).and_then(|e| e.as_str()).unwrap_or(""),
+            }),
+        },
         _ => return None,
     };
     let _ = friendly_error; // used by the email-login path once it is ported
