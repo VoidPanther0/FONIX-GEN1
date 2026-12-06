@@ -126,6 +126,34 @@ pub fn service_window(
     builder.build().ok()
 }
 
+/// The "living wallpaper" window (`?mode=wallpaper`): a normal (not
+/// always-on-top) frameless window that presence.rs re-parents behind the
+/// desktop icons. Returns an existing window when it is already open.
+pub fn wallpaper_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("wallpaper") {
+        return Some(existing);
+    }
+    let port = app.state::<AppState>().port;
+    let url = format!("http://127.0.0.1:{port}/?mode=wallpaper");
+    let init = include_str!("shim.js");
+    WebviewWindowBuilder::new(app, "wallpaper", WebviewUrl::External(url.parse().ok()?))
+        .title("Fonix Wallpaper")
+        .inner_size(64.0, 64.0)
+        .decorations(false)
+        .background_color(Color(4, 6, 10, 255))
+        .always_on_top(false)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .focused(false)
+        .visible(false)
+        .initialization_script(init)
+        .build()
+        .ok()
+}
+
 /// `stonic-media://local/videos/<name>` → file in the bundled media dir.
 /// Range requests are honoured so MP4 seeking works.
 fn media_protocol(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
@@ -289,12 +317,20 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // X hides to tray; real quit only via request_quit().
+            // X hides to tray; real quit only via request_quit(). Secondary
+            // windows (presence / wallpaper / HUD) close normally.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let approved = *window.app_handle().state::<AppState>().quit_approved.lock().unwrap();
-                if !approved {
-                    api.prevent_close();
-                    hide_to_background(window.app_handle());
+                if window.label() == "main" {
+                    let approved = *window.app_handle().state::<AppState>().quit_approved.lock().unwrap();
+                    if !approved {
+                        api.prevent_close();
+                        hide_to_background(window.app_handle());
+                    }
+                }
+            }
+            if let WindowEvent::Destroyed = event {
+                if window.label() == "wallpaper" {
+                    crate::presence::on_wallpaper_closed(window.app_handle());
                 }
             }
             if let WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_) = event {

@@ -5,6 +5,7 @@
   "windows": [
     "main",
     "presence",
+    "wallpaper",
     "gesture-hud",
     "computer-overlay",
     "media"

@@ -356,6 +356,8 @@ fn sync_overlay(app: &AppHandle) {
             if let Some(win) = app2.get_webview_window("presence") { let _ = win.hide(); }
         });
     }
+    send_wallpaper_focus(app);
+    refresh_wallpaper_active(app);
 }
 
 fn set_interactive(app: &AppHandle, interactive: bool) {
@@ -399,13 +401,11 @@ fn present_for_background(app: &AppHandle) {
 
 fn set_prefs(app: &AppHandle, patch: &Value) -> Value {
     let before_enabled;
-    let before_wallpaper;
     {
         let mut s = lock();
         before_enabled = s.prefs.enabled;
-        before_wallpaper = s.prefs.wallpaper;
         if let Some(enabled) = patch.get("enabled").and_then(|v| v.as_bool()) { s.prefs.enabled = enabled; }
-        if let Some(wallpaper) = patch.get("wallpaper").and_then(|v| v.as_bool()) { s.prefs.wallpaper = wallpaper && false; }
+        if let Some(wallpaper) = patch.get("wallpaper").and_then(|v| v.as_bool()) { s.prefs.wallpaper = wallpaper && cfg!(windows); }
         s.prefs.save();
         let turned_off = patch.get("enabled").and_then(|v| v.as_bool()) == Some(false) && (before_enabled || s.background);
         if turned_off {
@@ -413,10 +413,230 @@ fn set_prefs(app: &AppHandle, patch: &Value) -> Value {
             s.want_overlay = false;
         }
     }
-    let _ = (before_wallpaper,);
     sync_overlay(app);
+    let (want_wallpaper, status) = { let s = lock(); (s.prefs.wallpaper, s.wallpaper_status.clone()) };
+    if !want_wallpaper {
+        stop_wallpaper(app);
+    } else if status != "on" && status != "starting" {
+        start_wallpaper(app);
+    }
     broadcast_state(app);
     state_value(&lock())
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  Living wallpaper lifecycle
+// ════════════════════════════════════════════════════════════════════════════
+
+fn broadcast_state_now(app: &AppHandle) { broadcast_state(app); }
+
+fn fail_wallpaper(app: &AppHandle, reason: &str) {
+    {
+        let mut s = lock();
+        s.wallpaper_status = "error".into();
+        s.wallpaper_error = Some(reason.to_string());
+        s.prefs.wallpaper = false;
+        s.prefs.save();
+        s.wallpaper_active = false;
+        s.wallpaper_loaded = false;
+        s.wallpaper_closing = true;
+    }
+    if let Some(win) = app.get_webview_window("wallpaper") { let _ = win.destroy(); }
+    broadcast_state_now(app);
+}
+
+fn start_wallpaper(app: &AppHandle) {
+    if !cfg!(windows) { fail_wallpaper(app, "unsupported"); return; }
+    let pref = lock().prefs.wallpaper;
+    if !pref { return; }
+    {
+        let mut s = lock();
+        s.wallpaper_status = "starting".into();
+        s.wallpaper_error = None;
+        s.wallpaper_loaded = false;
+    }
+    broadcast_state_now(app);
+    if app.get_webview_window("wallpaper").is_none() && crate::shell::wallpaper_window(app).is_none() {
+        fail_wallpaper(app, "window");
+        return;
+    }
+    // Page load hote hi "presence:wallpaper-ready" aata hai -> attach_wallpaper.
+}
+
+fn stop_wallpaper(app: &AppHandle) {
+    let win = app.get_webview_window("wallpaper");
+    {
+        let mut s = lock();
+        s.wallpaper_closing = win.is_some();
+        s.wallpaper_status = "off".into();
+        s.wallpaper_error = None;
+        s.wallpaper_active = false;
+        s.wallpaper_loaded = false;
+        s.wallpaper_retries = 0;
+    }
+    if let Some(win) = win { let _ = win.destroy(); }
+    broadcast_state_now(app);
+}
+
+fn hwnd_of(win: &WebviewWindow) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = win.hwnd() { return Some(hwnd.0 as isize); }
+    }
+    let _ = win;
+    None
+}
+
+fn attach_wallpaper(app: &AppHandle) {
+    #[cfg(not(windows))]
+    { fail_wallpaper(app, "unsupported"); }
+    #[cfg(windows)]
+    {
+        let Some(win) = app.get_webview_window("wallpaper") else { fail_wallpaper(app, "window"); return; };
+        let Some(hwnd) = hwnd_of(&win) else { fail_wallpaper(app, "no_window"); return; };
+        let _ = win.show();
+        let _ = win.set_ignore_cursor_events(true);
+        match win::attach(hwnd) {
+            Ok(mode) => {
+                {
+                    let mut s = lock();
+                    s.wallpaper_status = "on".into();
+                    s.wallpaper_retries = 0;
+                    s.wallpaper_loaded = true;
+                }
+                let value = state_value(&lock());
+                send_event(app, "wallpaper", "presence:state", value);
+                if let Some(snapshot) = lock().snapshot.clone() {
+                    send_event(app, "wallpaper", "presence:snapshot", snapshot);
+                }
+                send_wallpaper_layout(app);
+                send_wallpaper_focus(app);
+                send_wallpaper_power(app);
+                refresh_wallpaper_active(app);
+                broadcast_state_now(app);
+                eprintln!("[Presence] Living wallpaper laga ({mode}).");
+            }
+            Err(error) => {
+                {
+                    let mut s = lock();
+                    s.wallpaper_closing = true;
+                }
+                let _ = win.destroy();
+                fail_wallpaper(app, error);
+            }
+        }
+    }
+}
+
+/// Explorer restart / wallpaper badalne par Windows hamari window bhi mita deta hai.
+pub fn on_wallpaper_closed(app: &AppHandle) {
+    let (closing, pref, retries) = {
+        let mut s = lock();
+        let closing = s.wallpaper_closing;
+        s.wallpaper_closing = false;
+        s.wallpaper_loaded = false;
+        s.wallpaper_active = false;
+        (closing, s.prefs.wallpaper, s.wallpaper_retries)
+    };
+    if closing { return; }
+    if !pref {
+        lock().wallpaper_status = "off".into();
+        broadcast_state_now(app);
+        return;
+    }
+    if retries >= 3 { fail_wallpaper(app, "lost"); return; }
+    {
+        let mut s = lock();
+        s.wallpaper_retries += 1;
+        s.wallpaper_status = "starting".into();
+    }
+    broadcast_state_now(app);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        start_wallpaper(&app2);
+    });
+}
+
+fn virtual_screen(app: &AppHandle) -> Option<(i32, i32, i32, i32, Vec<(i32, i32, i32, i32, bool)>)> {
+    let monitors = app.available_monitors().ok()?;
+    if monitors.is_empty() { return None; }
+    let primary = app.primary_monitor().ok().flatten().map(|m| *m.position());
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    let mut displays = Vec::new();
+    for monitor in &monitors {
+        let p = monitor.position();
+        let s = monitor.size();
+        let w = s.width as i32;
+        let h = s.height as i32;
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x + w);
+        max_y = max_y.max(p.y + h);
+        displays.push((p.x, p.y, w, h, Some(*p) == primary));
+    }
+    Some((min_x, min_y, max_x - min_x, max_y - min_y, displays))
+}
+
+fn send_wallpaper_layout(app: &AppHandle) {
+    let Some((vx, vy, vw, vh, displays)) = virtual_screen(app) else { return; };
+    if vw <= 0 || vh <= 0 { return; }
+    let displays: Vec<Value> = displays.iter().map(|(x, y, w, h, primary)| json!({
+        "x": (*x - vx) as f64 / vw as f64,
+        "y": (*y - vy) as f64 / vh as f64,
+        "width": *w as f64 / vw as f64,
+        "height": *h as f64 / vh as f64,
+        "primary": primary,
+    })).collect();
+    send_event(app, "wallpaper", "presence:wallpaper-layout", json!({ "width": vw, "height": vh, "displays": displays }));
+}
+
+fn send_wallpaper_focus(app: &AppHandle) {
+    let Some((vx, vy, vw, vh, displays)) = virtual_screen(app) else { return; };
+    if vw <= 0 || vh <= 0 { return; }
+    let on_screen = lock().overlay_on_screen;
+    let bounds = if on_screen {
+        app.get_webview_window("presence").and_then(|win| {
+            let pos = win.outer_position().ok()?;
+            let size = win.outer_size().ok()?;
+            Some((pos.x, pos.y, size.width as i32))
+        })
+    } else { None };
+    let (present, fx, fy) = if let Some((x, y, w)) = bounds {
+        (true, x + w / 2, y + STAGE_M as i32 / 2)
+    } else {
+        let (px, py, pw, ph) = displays.iter().find(|d| d.4).map(|d| (d.0, d.1, d.2, d.3))
+            .unwrap_or((vx, vy, vw, vh));
+        (false, px + (pw as f64 * 0.7) as i32, py + (ph as f64 * 0.42) as i32)
+    };
+    send_event(app, "wallpaper", "presence:wallpaper-focus", json!({
+        "present": present,
+        "x": (fx - vx) as f64 / vw as f64,
+        "y": (fy - vy) as f64 / vh as f64,
+    }));
+}
+
+fn send_wallpaper_power(app: &AppHandle) {
+    #[cfg(windows)]
+    let battery = win::on_battery();
+    #[cfg(not(windows))]
+    let battery = false;
+    send_event(app, "wallpaper", "presence:wallpaper-power", json!({ "battery": battery }));
+}
+
+fn refresh_wallpaper_active(app: &AppHandle) {
+    let active = {
+        let s = lock();
+        s.wallpaper_status == "on" && !crate::facelock::is_enabled_locked()
+    };
+    let changed = {
+        let mut s = lock();
+        if s.wallpaper_active == active { false } else { s.wallpaper_active = active; true }
+    };
+    if changed { send_event(app, "wallpaper", "presence:wallpaper-active", json!({ "active": active })); }
 }
 
 fn main_minimized(app: &AppHandle) -> bool {
@@ -547,7 +767,14 @@ pub async fn dispatch(
             open_main(app);
             Some(Ok(Value::Null))
         }
-        "presence:wallpaper-ready" => Some(Ok(json!({ "ok": false, "reason": "unsupported" }))),
+        "presence:wallpaper-ready" => {
+            if _window.label() == "wallpaper" {
+                attach_wallpaper(app);
+                Some(Ok(json!({ "ok": true })))
+            } else {
+                Some(Ok(json!({ "ok": false, "reason": "not_wallpaper" })))
+            }
+        }
         _ => None,
     }
 }
@@ -557,6 +784,9 @@ pub async fn dispatch(
 pub fn boot(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
+        // Wallpaper ko app ke chalne ke baad thora waqt do (UI server + window).
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        if lock().prefs.wallpaper { start_wallpaper(&handle); }
         let mut was_minimized = main_minimized(&handle);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(2000));
@@ -601,5 +831,6 @@ pub fn resume_after_unlock(app: &AppHandle) {
 }
 
 pub fn shutdown(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("wallpaper") { let _ = win.destroy(); }
     if let Some(win) = app.get_webview_window("presence") { let _ = win.close(); }
 }
