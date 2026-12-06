@@ -97,13 +97,14 @@ fn stop() -> Value {
 }
 
 fn status() -> Value {
+    let is_signed_in = signed_in();
     let guard = lock();
     json!({
         "success": true,
         "active": guard.active,
         "approved": guard.approved,
         "running": guard.active,
-        "signedIn": signed_in(),
+        "signedIn": is_signed_in,
     })
 }
 

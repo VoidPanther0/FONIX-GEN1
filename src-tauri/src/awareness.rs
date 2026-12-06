@@ -1384,7 +1384,8 @@ fn start(app: &AppHandle) {
     // One "opened" per process, even if the setting is toggled repeatedly.
     if !m.start_logged {
         m.start_logged = true;
-        m.timeline.add(Entry::plain(m.boot_at, "start"));
+        let boot_at = m.boot_at;
+        m.timeline.add(Entry::plain(boot_at, "start"));
     }
     m.active_since = now;
     m.away = false;
