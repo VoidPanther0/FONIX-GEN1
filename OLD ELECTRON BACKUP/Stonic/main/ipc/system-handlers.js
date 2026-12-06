@@ -711,10 +711,14 @@ function registerSystemHandlers() {
         case 'fullscreen':
           win.setFullScreen(!win.isFullScreen());
           break;
+        case 'is-maximized':
+          break;
         default:
           break;
       }
-      return { success: true };
+      let maximized = false;
+      try { maximized = win.isMaximized(); } catch (_) {}
+      return { success: true, maximized };
     } catch (error) {
       return { error: error.message };
     }

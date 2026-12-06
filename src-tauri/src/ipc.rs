@@ -34,9 +34,11 @@ fn dispatch(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Valu
                     let on = window.is_fullscreen().unwrap_or(false);
                     let _ = window.set_fullscreen(!on);
                 }
+                // Query only: lets the title bar swap its maximize/restore icon.
+                "is-maximized" => {}
                 _ => {}
             }
-            ok(json!({ "success": true }))
+            ok(json!({ "success": true, "maximized": window.is_maximized().unwrap_or(false) }))
         }
         "startup:get-launch" => {
             let st = app.state::<AppState>();

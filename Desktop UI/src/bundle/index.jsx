@@ -151109,6 +151109,32 @@ const IJ = [
       }),
       f = (W) => G > IJ[s(493)](W),
       N = G >= IJ[s(505)];
+    const [winMax, setWinMax] = p.useState(false);
+    p.useEffect(() => {
+      let alive = true,
+        timer = null;
+      const syncWinMax = () => {
+        const api = window.electronAPI;
+        if (!api) return;
+        api
+          .invoke("window-control", { action: "is-maximized" })
+          .then((r) => {
+            if (alive && r && typeof r.maximized === "boolean") setWinMax(r.maximized);
+          })
+          .catch(() => {});
+      };
+      const onResize = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(syncWinMax, 80);
+      };
+      syncWinMax();
+      window.addEventListener("resize", onResize);
+      return () => {
+        alive = false;
+        if (timer) clearTimeout(timer);
+        window.removeEventListener("resize", onResize);
+      };
+    }, []);
     return (
       <nav
         ref={h}
@@ -151179,7 +151205,7 @@ const IJ = [
         </div>
         <div
           ref={I}
-          className="flex items-center gap-1 relative z-10 flex-none whitespace-nowrap"
+          className="flex items-center gap-1 relative z-10 flex-none whitespace-nowrap self-stretch"
           style={{
             WebkitAppRegion: s(498),
           }}
@@ -151194,38 +151220,61 @@ const IJ = [
             playClick={t}
             compact={!0}
           />
-          <div className="flex items-stretch self-stretch flex-none -mr-3">
+          <div
+            className="flex items-stretch self-stretch flex-none -mr-3 ml-3"
+            style={{ WebkitAppRegion: "no-drag" }}
+          >
             <button
               type="button"
               title="Minimize"
               aria-label="Minimize"
               onClick={() => window.electronAPI?.invoke("window-control", { action: "minimize" })}
-              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors"
+              style={{ WebkitAppRegion: "no-drag" }}
+              className="w-[46px] h-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:bg-white/20 transition-colors"
             >
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                <path d="M3 9.5h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </button>
             <button
               type="button"
-              title="Maximize / restore"
-              aria-label="Maximize or restore"
-              onClick={() => window.electronAPI?.invoke("window-control", { action: "maximize" })}
-              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors"
+              title={winMax ? "Restore down" : "Maximize"}
+              aria-label={winMax ? "Restore down" : "Maximize or restore"}
+              onClick={() => {
+                const api = window.electronAPI;
+                if (!api) return;
+                api
+                  .invoke("window-control", { action: "maximize" })
+                  .then((r) => {
+                    if (r && typeof r.maximized === "boolean") setWinMax(r.maximized);
+                    else setWinMax((v) => !v);
+                  })
+                  .catch(() => {});
+              }}
+              style={{ WebkitAppRegion: "no-drag" }}
+              className="w-[46px] h-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:bg-white/20 transition-colors"
             >
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                <rect x="3.2" y="3.2" width="7.6" height="7.6" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
-              </svg>
+              {winMax ? (
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6 5.5V3h7.5v7.5H10.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <rect x="2.5" y="5.5" width="8" height="8" rx="0.7" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="3" y="3" width="10" height="10" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                </svg>
+              )}
             </button>
             <button
               type="button"
               title="Close"
               aria-label="Close"
               onClick={() => window.electronAPI?.invoke("window-control", { action: "close" })}
-              className="w-[48px] h-full flex items-center justify-center text-white/70 hover:text-white hover:bg-[#e81123] transition-colors"
+              style={{ WebkitAppRegion: "no-drag" }}
+              className="w-[46px] h-full flex items-center justify-center text-white/85 hover:text-white hover:bg-[#e81123] active:bg-[#c50f1f] transition-colors"
             >
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </button>
           </div>
