@@ -29,6 +29,174 @@ fn box_size() -> (f64, f64) {
     (width, height)
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+//  Living wallpaper: desktop icons ke PEECHE window (WorkerW)
+//  Port of desktop-presence-native.js (Find / Attach / Place).
+// ════════════════════════════════════════════════════════════════════════════
+
+#[cfg(windows)]
+mod win {
+    pub type Hwnd = isize;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    pub struct Point { pub x: i32, pub y: i32 }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct SystemPowerStatus {
+        pub ac_line_status: u8,
+        pub battery_flag: u8,
+        pub battery_life_percent: u8,
+        pub system_status_flag: u8,
+        pub battery_life_time: u32,
+        pub battery_full_life_time: u32,
+    }
+
+    pub type EnumProc = unsafe extern "system" fn(Hwnd, isize) -> i32;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn FindWindowW(class: *const u16, name: *const u16) -> Hwnd;
+        pub fn FindWindowExW(parent: Hwnd, after: Hwnd, class: *const u16, name: *const u16) -> Hwnd;
+        pub fn SendMessageTimeoutW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
+        pub fn EnumWindows(proc: EnumProc, lparam: isize) -> i32;
+        pub fn SetParent(child: Hwnd, parent: Hwnd) -> Hwnd;
+        pub fn GetParent(hwnd: Hwnd) -> Hwnd;
+        pub fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        pub fn SetWindowLongW(hwnd: Hwnd, index: i32, value: i32) -> i32;
+        pub fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        pub fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
+        pub fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+        pub fn IsWindow(hwnd: Hwnd) -> i32;
+        pub fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
+        pub fn GetSystemMetrics(index: i32) -> i32;
+        pub fn RedrawWindow(hwnd: Hwnd, rect: *const Rect, region: isize, flags: u32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+    }
+
+    pub const GWL_STYLE: i32 = -16;
+    pub const GWL_EXSTYLE: i32 = -20;
+    pub const WS_CHILD: i32 = 0x4000_0000;
+    pub const WS_POPUP: i32 = -0x8000_0000;
+    pub const WS_CAPTION: i32 = 0x00C0_0000;
+    pub const WS_THICKFRAME: i32 = 0x0004_0000;
+    pub const WS_EX_LAYERED: i32 = 0x0008_0000;
+    pub const WS_EX_NOREDIRECTIONBITMAP: i32 = 0x0020_0000;
+    pub const SWP_NOSIZE: u32 = 0x0001;
+    pub const SWP_NOMOVE: u32 = 0x0002;
+    pub const SWP_NOZORDER: u32 = 0x0004;
+    pub const SWP_NOACTIVATE: u32 = 0x0010;
+    pub const SWP_FRAMECHANGED: u32 = 0x0020;
+    pub const SWP_SHOWWINDOW: u32 = 0x0040;
+    pub const GW_HWNDLAST: u32 = 1;
+    pub const GW_CHILD: u32 = 5;
+    pub const LWA_ALPHA: u32 = 2;
+    pub const HWND_BOTTOM: Hwnd = 1;
+    pub const SM_XVIRTUALSCREEN: i32 = 76;
+    pub const SM_YVIRTUALSCREEN: i32 = 77;
+    pub const SM_CXVIRTUALSCREEN: i32 = 78;
+    pub const SM_CYVIRTUALSCREEN: i32 = 79;
+
+    pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    #[derive(Default)]
+    pub struct Desktop { pub progman: Hwnd, pub defview: Hwnd, pub workerw: Hwnd, pub raised: bool }
+
+    unsafe extern "system" fn enum_defview(hwnd: Hwnd, lparam: isize) -> i32 {
+        let host = &mut *(lparam as *mut Hwnd);
+        let dv = FindWindowExW(hwnd, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
+        if dv != 0 { *host = hwnd; return 0; }
+        1
+    }
+
+    pub fn find_desktop() -> Desktop {
+        let mut d = Desktop::default();
+        unsafe {
+            d.progman = FindWindowW(wide("Progman").as_ptr(), std::ptr::null());
+            if d.progman == 0 { return d; }
+            // Wallpaper ki WorkerW banwao (Windows ise wallpaper animation ke liye bhi banata hai).
+            let mut ignored: usize = 0;
+            let _ = SendMessageTimeoutW(d.progman, 0x052C, 0xD, 1, 0, 1000, &mut ignored);
+            d.raised = (GetWindowLongW(d.progman, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+            if d.raised {
+                d.defview = FindWindowExW(d.progman, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
+                d.workerw = FindWindowExW(d.progman, 0, wide("WorkerW").as_ptr(), std::ptr::null());
+                if d.workerw != 0 { return d; }
+                d.raised = false;
+            }
+            let mut host: Hwnd = 0;
+            EnumWindows(enum_defview, &mut host as *mut Hwnd as isize);
+            if host != 0 {
+                d.defview = FindWindowExW(host, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
+                d.workerw = FindWindowExW(0, host, wide("WorkerW").as_ptr(), std::ptr::null());
+            }
+        }
+        d
+    }
+
+    pub fn place(hwnd: Hwnd, parent: Hwnd) {
+        unsafe {
+            let mut p = Point { x: GetSystemMetrics(SM_XVIRTUALSCREEN), y: GetSystemMetrics(SM_YVIRTUALSCREEN) };
+            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            ScreenToClient(parent, &mut p);
+            SetWindowPos(hwnd, 0, p.x, p.y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// Icons ke peeche lagao. `Ok(mode)` = "raised" | "classic".
+    pub fn attach(hwnd: Hwnd) -> Result<&'static str, &'static str> {
+        unsafe {
+            if IsWindow(hwnd) == 0 { return Err("no_window"); }
+            let d = find_desktop();
+            if d.progman == 0 { return Err("no_progman"); }
+            let parent = if d.raised { d.progman } else if d.workerw != 0 { d.workerw } else { d.progman };
+
+            let mut style = GetWindowLongW(hwnd, GWL_STYLE);
+            style = (style & !WS_POPUP & !WS_CAPTION & !WS_THICKFRAME) | WS_CHILD;
+            SetWindowLongW(hwnd, GWL_STYLE, style);
+
+            if d.raised {
+                // Raised desktop: bachchi window layered ho to hi composition mein aati hai.
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                if ex & WS_EX_LAYERED == 0 {
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                }
+            }
+
+            SetParent(hwnd, parent);
+
+            if d.raised {
+                if d.defview != 0 { SetWindowPos(hwnd, d.defview, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+                if d.workerw != 0 && GetWindow(GetWindow(d.progman, GW_CHILD), GW_HWNDLAST) != d.workerw {
+                    SetWindowPos(d.workerw, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+
+            SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            place(hwnd, parent);
+            if GetParent(hwnd) != parent { return Err("set_parent_failed"); }
+            Ok(if d.raised { "raised" } else { "classic" })
+        }
+    }
+
+    pub fn on_battery() -> bool {
+        let mut status = SystemPowerStatus::default();
+        let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+        ok && status.ac_line_status == 0
+    }
+}
+
 struct Prefs {
     enabled: bool,
     wallpaper: bool,
@@ -62,6 +230,12 @@ struct State {
     overlay_on_screen: bool,
     snapshot: Option<Value>,
     pointer_inside: bool,
+    wallpaper_status: String,
+    wallpaper_error: Option<String>,
+    wallpaper_loaded: bool,
+    wallpaper_active: bool,
+    wallpaper_closing: bool,
+    wallpaper_retries: u32,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -75,6 +249,12 @@ fn state() -> &'static Mutex<State> {
         overlay_on_screen: false,
         snapshot: None,
         pointer_inside: false,
+        wallpaper_status: "off".into(),
+        wallpaper_error: None,
+        wallpaper_loaded: false,
+        wallpaper_active: false,
+        wallpaper_closing: false,
+        wallpaper_retries: 0,
     }))
 }
 
@@ -89,9 +269,9 @@ fn state_value(s: &State) -> Value {
             "show": "always",
             "hideInCalls": true,
         },
-        "supported": { "overlay": true, "wallpaper": false },
+        "supported": { "overlay": true, "wallpaper": cfg!(windows) },
         "overlay": s.want_overlay,
-        "wallpaper": { "status": "unsupported", "error": "The living wallpaper helper is not ported." },
+        "wallpaper": { "status": s.wallpaper_status, "error": s.wallpaper_error },
     })
 }
 
