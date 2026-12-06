@@ -442,7 +442,7 @@ function tauriDev() {
   } catch { /* winget packages dir absent: rely on PATH */ }
   const sep = path.delimiter;
   const env = { ...process.env, PATH: dirs.filter((d) => fs.existsSync(d)).join(sep) + sep + (process.env.PATH || '') };
-  const r = spawnSync('cargo', ['run', '--manifest-path', path.join(root, 'src-tauri', 'Cargo.toml'), ...flags], { stdio: 'inherit', cwd: root, env });
+  const r = spawnSync('cargo', ['run', ...flags], { stdio: 'inherit', cwd: path.join(root, 'src-tauri'), env }) // tauri-build resolves resource paths from the cwd;
   if (r.error) { console.error('[start] cargo not found. Install Rust (rustup) and MinGW, see AGENTS.md.'); process.exit(1); }
   process.exit(r.status || 0);
 }
