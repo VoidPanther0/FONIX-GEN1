@@ -430,7 +430,14 @@ fn set_prefs(app: &AppHandle, patch: &Value) -> Value {
 
 fn broadcast_state_now(app: &AppHandle) { broadcast_state(app); }
 
+fn send_wallpaper(app: &AppHandle, event: &str, payload: Value) {
+    if let Some(win) = app.get_webview_window("wallpaper") {
+        let _ = win.emit(event, payload);
+    }
+}
+
 fn fail_wallpaper(app: &AppHandle, reason: &str) {
+    let win = app.get_webview_window("wallpaper");
     {
         let mut s = lock();
         s.wallpaper_status = "error".into();
@@ -439,9 +446,9 @@ fn fail_wallpaper(app: &AppHandle, reason: &str) {
         s.prefs.save();
         s.wallpaper_active = false;
         s.wallpaper_loaded = false;
-        s.wallpaper_closing = true;
+        s.wallpaper_closing = win.is_some();
     }
-    if let Some(win) = app.get_webview_window("wallpaper") { let _ = win.destroy(); }
+    if let Some(win) = win { let _ = win.destroy(); }
     broadcast_state_now(app);
 }
 
@@ -505,9 +512,9 @@ fn attach_wallpaper(app: &AppHandle) {
                     s.wallpaper_loaded = true;
                 }
                 let value = state_value(&lock());
-                send_event(app, "wallpaper", "presence:state", value);
+                send_wallpaper(app, "presence:state", value);
                 if let Some(snapshot) = lock().snapshot.clone() {
-                    send_event(app, "wallpaper", "presence:snapshot", snapshot);
+                    send_wallpaper(app, "presence:snapshot", snapshot);
                 }
                 send_wallpaper_layout(app);
                 send_wallpaper_focus(app);
@@ -517,11 +524,6 @@ fn attach_wallpaper(app: &AppHandle) {
                 eprintln!("[Presence] Living wallpaper laga ({mode}).");
             }
             Err(error) => {
-                {
-                    let mut s = lock();
-                    s.wallpaper_closing = true;
-                }
-                let _ = win.destroy();
                 fail_wallpaper(app, error);
             }
         }
@@ -540,7 +542,10 @@ pub fn on_wallpaper_closed(app: &AppHandle) {
     };
     if closing { return; }
     if !pref {
-        lock().wallpaper_status = "off".into();
+        {
+            let mut s = lock();
+            if s.wallpaper_status != "error" { s.wallpaper_status = "off".into(); }
+        }
         broadcast_state_now(app);
         return;
     }
@@ -591,7 +596,7 @@ fn send_wallpaper_layout(app: &AppHandle) {
         "height": *h as f64 / vh as f64,
         "primary": primary,
     })).collect();
-    send_event(app, "wallpaper", "presence:wallpaper-layout", json!({ "width": vw, "height": vh, "displays": displays }));
+    send_wallpaper(app, "presence:wallpaper-layout", json!({ "width": vw, "height": vh, "displays": displays }));
 }
 
 fn send_wallpaper_focus(app: &AppHandle) {
@@ -612,7 +617,7 @@ fn send_wallpaper_focus(app: &AppHandle) {
             .unwrap_or((vx, vy, vw, vh));
         (false, px + (pw as f64 * 0.7) as i32, py + (ph as f64 * 0.42) as i32)
     };
-    send_event(app, "wallpaper", "presence:wallpaper-focus", json!({
+    send_wallpaper(app, "presence:wallpaper-focus", json!({
         "present": present,
         "x": (fx - vx) as f64 / vw as f64,
         "y": (fy - vy) as f64 / vh as f64,
@@ -624,7 +629,7 @@ fn send_wallpaper_power(app: &AppHandle) {
     let battery = win::on_battery();
     #[cfg(not(windows))]
     let battery = false;
-    send_event(app, "wallpaper", "presence:wallpaper-power", json!({ "battery": battery }));
+    send_wallpaper(app, "presence:wallpaper-power", json!({ "battery": battery }));
 }
 
 fn refresh_wallpaper_active(app: &AppHandle) {
@@ -636,7 +641,7 @@ fn refresh_wallpaper_active(app: &AppHandle) {
         let mut s = lock();
         if s.wallpaper_active == active { false } else { s.wallpaper_active = active; true }
     };
-    if changed { send_event(app, "wallpaper", "presence:wallpaper-active", json!({ "active": active })); }
+    if changed { send_wallpaper(app, "presence:wallpaper-active", json!({ "active": active })); }
 }
 
 fn main_minimized(app: &AppHandle) -> bool {
