@@ -213,6 +213,7 @@ fn present_for_background(app: &AppHandle) {
         lock().want_overlay = false;
         return;
     }
+    eprintln!("[Presence] floating overlay opened (background)");
     sync_overlay(app);
 }
 

@@ -97,6 +97,20 @@ fn fallback(channel: &str) -> Option<Value> {
 
 /// Runs the whole dispatch chain: local matches first, then every module.
 async fn route(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    let trace = std::env::var("FONIX_IPC_TRACE").map(|v| v == "1").unwrap_or(false);
+    let answer = route_inner(app, window, channel, args).await;
+    if trace {
+        let what = match &answer {
+            Some(Ok(_)) => "ok",
+            Some(Err(e)) => e.as_str(),
+            None => "no-handler",
+        };
+        eprintln!("[Fonix][ipc] {channel} -> {what}");
+    }
+    answer
+}
+
+async fn route_inner(app: &AppHandle, window: &WebviewWindow, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     if let Some(r) = dispatch(app, window, channel, args) {
         return Some(r);
     }

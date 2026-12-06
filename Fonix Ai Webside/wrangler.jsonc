@@ -12,14 +12,15 @@
     // from the static assets (no Worker invocation).
     "run_worker_first": ["/api/*", "/admin", "/admin/*", "/account", "/dl/*", "/staged/*"]
   },
-  // R2 bucket for full installer EXEs (500MB+). Create it once with:
-  //   npx wrangler r2 bucket create fonix-releases
-  // Upload a build with:
-  //   npx wrangler r2 object put fonix-releases/Fonix-Setup-1.0.4.exe --file release/Fonix-Setup-1.0.4.exe --remote
-  // Then serve it at https://<site>/dl/exe/Fonix-Setup-1.0.4.exe (see worker/routes/update.ts).
-  "r2_buckets": [
-    { "binding": "RELEASES", "bucket_name": "fonix-releases" }
-  ],
+  // TEMPORARILY DISABLED (bucket 'fonix-releases' not created yet):
+  // // R2 bucket for full installer EXEs (500MB+). Create it once with:
+  // //   npx wrangler r2 bucket create fonix-releases
+  // // Upload a build with:
+  // //   npx wrangler r2 object put fonix-releases/Fonix-Setup-1.0.4.exe --file release/Fonix-Setup-1.0.4.exe --remote
+  // // Then serve it at https://<site>/dl/exe/Fonix-Setup-1.0.4.exe (see worker/routes/update.ts).
+  // "r2_buckets": [
+  //   { "binding": "RELEASES", "bucket_name": "fonix-releases" }
+  // ],
   // Public, non-secret configuration. The Supabase publishable key is designed to
   // be public (it is also compiled into the desktop app). NEVER put a service-role
   // key or any signing key here: use `wrangler secret put` (see docs/UPDATE_CONTRACT.md).
