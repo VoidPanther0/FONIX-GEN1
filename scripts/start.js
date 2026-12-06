@@ -1,5 +1,6 @@
 // The only script in scripts/. `node scripts/start.js [command]`
 //   (none) | app   launch the Electron app            (npm run start:node)
+//   tauri          run the Tauri app in dev (finds cargo + MinGW itself)  (npm start)
 //   test           smoke test, no network/app launch  (npm test)
 //   python-runtime verify base CPython, refresh runtime.json
 //   python-embed   fill python-embedded/Lib, fix python311._pth
@@ -426,10 +427,31 @@ function verifyPackage() {
   })();
 }
 
+// ---------- Tauri dev run ----------
+
+// A terminal opened before Rust/MinGW were installed has no cargo on PATH; add the usual
+// install locations ourselves so `npm start` works from any terminal.
+function tauriDev() {
+  const dirs = [path.join(os.homedir(), '.cargo', 'bin')];
+  const pkgs = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
+  try {
+    for (const d of fs.readdirSync(pkgs)) {
+      const bin = path.join(pkgs, d, 'mingw64', 'bin');
+      if (d.startsWith('BrechtSanders.WinLibs') && fs.existsSync(bin)) dirs.push(bin);
+    }
+  } catch { /* winget packages dir absent: rely on PATH */ }
+  const sep = path.delimiter;
+  const env = { ...process.env, PATH: dirs.filter((d) => fs.existsSync(d)).join(sep) + sep + (process.env.PATH || '') };
+  const r = spawnSync('cargo', ['run', '--manifest-path', path.join(root, 'src-tauri', 'Cargo.toml'), ...flags], { stdio: 'inherit', cwd: root, env });
+  if (r.error) { console.error('[start] cargo not found. Install Rust (rustup) and MinGW, see AGENTS.md.'); process.exit(1); }
+  process.exit(r.status || 0);
+}
+
 // ---------- dispatch ----------
 
 const commands = {
   app,
+  tauri: tauriDev,
   test: () => process.exit(smokeTest() ? 1 : 0),
   'python-runtime': pythonRuntime,
   'python-embed': pythonEmbed,

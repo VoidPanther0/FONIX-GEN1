@@ -5,7 +5,8 @@
   "description": "Fonix desktop assistant",
   "main": "Stonic/main.js",
   "scripts": {
-    "start": "npm run build:ui && electron .",
+    "start": "npm run build:ui && node scripts/start.js tauri",
+    "start:electron": "npm run build:ui && electron .",
     "start:old-ui": "electron .",
     "build:ui": "npm --prefix \"Stonic/Desktop UI\" run build",
     "postinstall": "cd node_modules/better-sqlite3 && prebuild-install -r electron -t 34.5.8 --force",

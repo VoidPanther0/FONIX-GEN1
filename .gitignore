@@ -6,3 +6,6 @@ release
 .stage
 .bla-state
 .bla-hardened
+
+src-tauri/target
+src-tauri/gen

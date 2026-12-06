@@ -1,0 +1,184 @@
+//! Application shell: single instance, main window, tray, deep links, lifecycle
+//! (port of the window/tray/quit parts of Stonic/main.js).
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::Color;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
+
+use crate::{ipc, ui_server};
+
+const QUIET_LAUNCH_ARG: &str = "--stonic-startup";
+
+pub struct AppState {
+    pub port: u16,
+    quiet: Mutex<bool>,
+    pub pending_link: Mutex<Option<String>>,
+    quit_approved: Mutex<bool>,
+}
+
+impl AppState {
+    pub fn quiet_active(&self) -> bool { *self.quiet.lock().unwrap() }
+    pub fn end_quiet(&self) { *self.quiet.lock().unwrap() = false; }
+}
+
+fn is_quiet(args: &[String]) -> bool {
+    args.iter().any(|a| a == QUIET_LAUNCH_ARG) || std::env::var("STONIC_SIMULATE_STARTUP").as_deref() == Ok("1")
+}
+
+fn find_link(args: &[String]) -> Option<String> {
+    args.iter().find(|a| a.to_ascii_lowercase().starts_with("fonix://")).cloned()
+}
+
+fn resolve_dir(app: &AppHandle, packaged: &str, dev_rel: &str) -> PathBuf {
+    if let Ok(res) = app.path().resource_dir() {
+        let p = res.join(packaged);
+        if p.join(if packaged == "ui" { "index.html" } else { "." }).exists() {
+            return p;
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dev_rel)
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    } else {
+        let _ = create_window(app, false);
+    }
+}
+
+pub fn hide_to_background(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+fn handle_deep_link(app: &AppHandle, url: String) {
+    // The auth handler (Stonic/main/ipc/app-handlers.js handleAuthDeepLink) is ported in the
+    // account stage; until then the link is held in state and surfaced to the UI as an event.
+    *app.state::<AppState>().pending_link.lock().unwrap() = Some(url.clone());
+    let _ = app.emit("auth-deep-link", url);
+    show_main_window(app);
+}
+
+fn create_window(app: &AppHandle, quiet: bool) -> tauri::Result<()> {
+    let port = app.state::<AppState>().port;
+    let url = format!("http://127.0.0.1:{port}/");
+    let init = format!(
+        "window.__FONIX_QUIET__={};\n{}",
+        if quiet { "true" } else { "false" },
+        include_str!("shim.js")
+    );
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().unwrap()))
+        .title("Fonix")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 600.0)
+        .background_color(Color(11, 14, 20, 255))
+        .decorations(false)
+        .visible(!quiet)
+        .initialization_script(&init)
+        .build()?;
+    Ok(())
+}
+
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Fonix", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Fonix", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().unwrap().clone())
+        .tooltip("Fonix")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main_window(app),
+            "quit" => request_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// Every quit path goes through here. Face Lock gating arrives with the Face Lock stage.
+pub fn request_quit(app: &AppHandle) {
+    *app.state::<AppState>().quit_approved.lock().unwrap() = true;
+    app.exit(0);
+}
+
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let quiet = is_quiet(&args);
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(link) = find_link(&argv) {
+                handle_deep_link(app, link);
+            } else if !is_quiet(&argv) {
+                show_main_window(app);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .invoke_handler(tauri::generate_handler![ipc::ipc_invoke, ipc::ipc_send])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let dist = resolve_dir(&handle, "ui", "../Stonic/Desktop UI/dist");
+            let media = resolve_dir(&handle, "videos", "../resources/videos");
+            let port = ui_server::start(dist, media)?;
+            app.manage(AppState {
+                port,
+                quiet: Mutex::new(quiet),
+                pending_link: Mutex::new(None),
+                quit_approved: Mutex::new(false),
+            });
+
+            // fonix:// registration (registry entry on Windows dev runs; the installer sets it for releases).
+            #[cfg(any(windows, target_os = "linux"))]
+            let _ = app.deep_link().register("fonix");
+            let h2 = handle.clone();
+            app.deep_link().on_open_url(move |ev| {
+                if let Some(u) = ev.urls().first() {
+                    handle_deep_link(&h2, u.to_string());
+                }
+            });
+            if let Some(link) = find_link(&args) {
+                handle_deep_link(&handle, link);
+            }
+
+            create_window(&handle, quiet)?;
+            create_tray(&handle)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // X hides to tray; real quit only via request_quit().
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let approved = *window.app_handle().state::<AppState>().quit_approved.lock().unwrap();
+                if !approved {
+                    api.prevent_close();
+                    hide_to_background(window.app_handle());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build Fonix");
+
+    app.run(|_app, event| {
+        // Keep running in the tray when the last window closes.
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}

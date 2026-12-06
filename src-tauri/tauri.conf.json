@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Fonix",
+  "version": "1.0.3",
+  "identifier": "com.fonix.ai",
+  "build": {},
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["fonix"] } }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/icon.png", "icons/icon.ico"],
+    "resources": {
+      "../Stonic/Desktop UI/dist/": "ui/",
+      "../resources/videos/": "videos/"
+    }
+  }
+}
