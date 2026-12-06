@@ -37,6 +37,9 @@
     "ws": "^8.21.3"
   },
   "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@electron/fuses": "^1.8.0",
+    "acorn": "^8.15.0",
     "electron": "^34.5.8",
     "electron-builder": "^26.0.12",
     "javascript-obfuscator": "^5.11.0"

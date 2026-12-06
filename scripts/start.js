@@ -395,9 +395,16 @@ function verifyPackage() {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   return (async () => {
     try {
-      const { getCurrentFuseWire, FuseV1Options: F, FuseState } = require('@electron/fuses');
+      const fuses = require('@electron/fuses');
+      const { getCurrentFuseWire, FuseV1Options: F } = fuses;
+      // @electron/fuses v1 (the CJS build that works on Node 20) does not export FuseState
+      // from its entry point — that was only added in the ESM-only v2. Fall back to the v1
+      // constants module, then to the fuse-wire values themselves (ENABLE='1', DISABLE='0').
+      let { FuseState } = fuses;
+      if (!FuseState) { try { FuseState = require('@electron/fuses/dist/constants').FuseState; } catch (_) { /* use wire values below */ } }
+      const ENABLE = FuseState ? FuseState.ENABLE : 49;
       const w = await getCurrentFuseWire(exe);
-      const on = (o) => w[o] === FuseState.ENABLE;
+      const on = (o) => w[o] === ENABLE;
       check('fuse RunAsNode off', !on(F.RunAsNode));
       check('fuse EmbeddedAsarIntegrityValidation on', on(F.EnableEmbeddedAsarIntegrityValidation));
       check('fuse OnlyLoadAppFromAsar on', on(F.OnlyLoadAppFromAsar));
