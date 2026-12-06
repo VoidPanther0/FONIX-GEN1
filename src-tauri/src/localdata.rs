@@ -144,7 +144,8 @@ pub fn dpapi_decrypt(b64: &str) -> Option<Vec<u8>> {
     r
 }
 
-fn read_key_object(file: &Path) -> Option<Map<String, Value>> {
+/// Whole DPAPI-protected object (used by face lock, which stores arrays too).
+pub fn read_key_object(file: &Path) -> Option<Map<String, Value>> {
     let text = std::fs::read_to_string(file).ok()?;
     let parsed: Value = serde_json::from_str(&text).ok()?;
     let obj = parsed.as_object()?;
@@ -176,6 +177,17 @@ pub fn write_keys(file: &Path, fields: &Map<String, Value>) -> bool {
     let value = Value::Object(next);
     let Ok(text) = serde_json::to_string_pretty(&value) else { return false };
     // Prefer DPAPI (same as Electron); plain JSON only if PowerShell/DPAPI is unavailable.
+    let stored = match dpapi_encrypt(text.as_bytes()) {
+        Some(blob) => serde_json::to_string(&json!({ "enc": ENC_MARK, "data": blob })).unwrap_or(text.clone()),
+        None => text,
+    };
+    if let Some(parent) = file.parent() { let _ = std::fs::create_dir_all(parent); }
+    std::fs::write(file, stored).is_ok()
+}
+
+/// Writes a whole object with the same DPAPI envelope `write_keys` uses.
+pub fn write_key_object(file: &Path, value: &Value) -> bool {
+    let Ok(text) = serde_json::to_string_pretty(value) else { return false };
     let stored = match dpapi_encrypt(text.as_bytes()) {
         Some(blob) => serde_json::to_string(&json!({ "enc": ENC_MARK, "data": blob })).unwrap_or(text.clone()),
         None => text,
@@ -304,7 +316,7 @@ pub async fn dispatch(channel: &str, args: &[Value]) -> Option<Result<Value, Str
         "load-chats" => {
             let raw = json_read(&ud().join("chats.json"), json!([]));
             match &raw {
-                Value::String(s) => serde_json::from_str::<Value>(s).filter(|x| x.is_array()).unwrap_or_else(|| json!([])),
+                Value::String(s) => match serde_json::from_str::<Value>(s) { Ok(v) if v.is_array() => v, _ => json!([]) },
                 Value::Array(_) => raw.clone(),
                 _ => json!([]),
             }
@@ -515,7 +527,8 @@ pub async fn dispatch(channel: &str, args: &[Value]) -> Option<Result<Value, Str
 }
 
 fn open_website(pathname: &str) -> Value {
-    let email = account::load_session()
+    let sess = account::load_session();
+    let email = sess.as_ref()
         .and_then(|c| c.get("user")).and_then(|u| u.get("email")).and_then(|e| e.as_str()).unwrap_or("")
         .to_string();
     let url = format!("{}{}?from=app{}", account::api_base(), pathname, if email.is_empty() { String::new() } else { format!("&email={}", percent_encoding::utf8_percent_encode(&email, percent_encoding::NON_ALPHANUMERIC)) });

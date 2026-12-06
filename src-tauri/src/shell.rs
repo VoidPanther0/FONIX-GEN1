@@ -89,8 +89,65 @@ fn create_window(app: &AppHandle, quiet: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Fonix", true, None::<&str>)?;
+/// `stonic-media://local/videos/<name>` → file in the bundled media dir.
+/// Range requests are honoured so MP4 seeking works.
+fn media_protocol(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let empty = |status: u16| tauri::http::Response::builder().status(status).body(Vec::new()).unwrap();
+    let root = ctx.app_handle().state::<AppState>().media_dir.clone();
+    let decoded = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy().to_string();
+    let rel = decoded.trim_start_matches('/');
+    let rel = rel.strip_prefix("videos/").unwrap_or(rel);
+    if rel.is_empty() { return empty(404); }
+    let root_c = match root.canonicalize() { Ok(r) => r, Err(_) => return empty(404) };
+    let file = match root_c.join(rel).canonicalize() {
+        Ok(f) if f.starts_with(&root_c) => f,
+        _ => return empty(404),
+    };
+    let meta = match std::fs::metadata(&file) { Ok(m) if m.is_file() => m, _ => return empty(404) };
+    let size = meta.len();
+    let ctype = ui_server::mime(&file);
+
+    if let Some(raw) = request.headers().get("range").and_then(|v| v.to_str().ok()).map(String::from) {
+        let spec = raw.trim_start_matches("bytes=");
+        let mut parts = spec.splitn(2, '-');
+        let start = parts.next().and_then(|s| s.parse::<u64>().ok());
+        let end = match parts.next() { Some(e) if !e.is_empty() => e.parse::<u64>().ok(), _ => Some(size.saturating_sub(1)) };
+        if let (Some(s), Some(e)) = (start, end) {
+            if s <= e && s < size && e < size {
+                if let Ok(mut f) = std::fs::File::open(&file) {
+                    let _ = f.seek(SeekFrom::Start(s));
+                    let mut buf = Vec::new();
+                    let _ = f.take(e - s + 1).read_to_end(&mut buf);
+                    return tauri::http::Response::builder()
+                        .status(206)
+                        .header("Content-Type", ctype)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Content-Range", format!("bytes {}-{}/{}", s, e, size))
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(buf).unwrap();
+                }
+            }
+        }
+        return tauri::http::Response::builder()
+            .status(416)
+            .header("Content-Range", format!("bytes */{}", size))
+            .body(Vec::new()).unwrap();
+    }
+
+    match std::fs::read(&file) {
+        Ok(buf) => tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", ctype)
+            .header("Accept-Ranges", "bytes")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(buf).unwrap(),
+        Err(_) => empty(404),
+    }
+}
+
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {    let open = MenuItem::with_id(app, "open", "Open Fonix", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Fonix", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
     TrayIconBuilder::with_id("main")
@@ -131,6 +188,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .register_uri_scheme_protocol("stonic-media", media_protocol)
         .invoke_handler(tauri::generate_handler![ipc::ipc_invoke, ipc::ipc_send])
         .setup(move |app| {
             let handle = app.handle().clone();

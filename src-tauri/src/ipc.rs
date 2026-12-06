@@ -110,29 +110,30 @@ pub async fn ipc_invoke(app: AppHandle, window: WebviewWindow, channel: String, 
     if let Some(r) = crate::system::dispatch(&app, &window, &channel, &args).await {
         return r;
     }
-    for module in [
-        crate::desktop::dispatch(&app, &window, &channel, &args),
-        crate::file_memory::dispatch(&app, &window, &channel, &args),
-        crate::memory_core::dispatch(&app, &window, &channel, &args),
-        crate::skills::dispatch(&app, &window, &channel, &args),
-        crate::visual_memory::dispatch(&app, &window, &channel, &args),
-        crate::media::dispatch(&app, &window, &channel, &args),
-        crate::ptt::dispatch(&app, &window, &channel, &args),
-        crate::facelock::dispatch(&app, &window, &channel, &args),
-        crate::awareness::dispatch(&app, &window, &channel, &args),
-        crate::voice::dispatch(&app, &window, &channel, &args),
-        crate::computer::dispatch(&app, &window, &channel, &args),
-        crate::wake_word::dispatch(&app, &window, &channel, &args),
-        crate::presence::dispatch(&app, &window, &channel, &args),
-        crate::gesture::dispatch(&app, &window, &channel, &args),
-        crate::search::dispatch(&app, &window, &channel, &args),
-        crate::updater::dispatch(&app, &window, &channel, &args),
-        crate::remote::dispatch(&app, &window, &channel, &args),
-    ] {
-        if let Some(r) = module.await {
-            return r;
-        }
+    macro_rules! try_module {
+        ($dispatch:path) => {
+            if let Some(r) = $dispatch(&app, &window, &channel, &args).await {
+                return r;
+            }
+        };
     }
+    try_module!(crate::desktop::dispatch);
+    try_module!(crate::file_memory::dispatch);
+    try_module!(crate::memory_core::dispatch);
+    try_module!(crate::skills::dispatch);
+    try_module!(crate::visual_memory::dispatch);
+    try_module!(crate::media::dispatch);
+    try_module!(crate::ptt::dispatch);
+    try_module!(crate::facelock::dispatch);
+    try_module!(crate::awareness::dispatch);
+    try_module!(crate::voice::dispatch);
+    try_module!(crate::computer::dispatch);
+    try_module!(crate::wake_word::dispatch);
+    try_module!(crate::presence::dispatch);
+    try_module!(crate::gesture::dispatch);
+    try_module!(crate::search::dispatch);
+    try_module!(crate::updater::dispatch);
+    try_module!(crate::remote::dispatch);
     match fallback(&channel) {
         Some(v) => Ok(v),
         None => Err(format!("No handler registered for '{channel}'")),

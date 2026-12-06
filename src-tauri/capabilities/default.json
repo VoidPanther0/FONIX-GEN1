@@ -3,7 +3,11 @@
   "identifier": "default",
   "description": "Main Fonix window (UI served from the local loopback server)",
   "windows": [
-    "main"
+    "main",
+    "presence",
+    "gesture-hud",
+    "computer-overlay",
+    "media"
   ],
   "remote": {
     "urls": [

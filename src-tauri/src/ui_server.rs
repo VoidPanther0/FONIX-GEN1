@@ -5,8 +5,11 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+use serde_json::{json, Value};
 
 pub const UI_PORT: u16 = 45678;
 
@@ -14,7 +17,7 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
 }
 
-fn mime(path: &Path) -> &'static str {
+pub(crate) fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "html" => "text/html",
         "js" | "mjs" => "application/javascript",
@@ -71,13 +74,200 @@ fn respond_status(req: Request, code: u16, body: &str) {
     let _ = req.respond(Response::from_string(body.to_string()).with_status_code(StatusCode(code)));
 }
 
-fn serve(req: Request, dist: &Path, media: &Path) {
-    if req.method() != &Method::Get && req.method() != &Method::Head {
-        let _ = req.respond(
-            Response::empty(StatusCode(405)).with_header(header("Allow", "GET, HEAD")),
-        );
-        return;
+// ── local API (port of Stonic/services/local-api.js) ─────────────────────────
+
+struct WorkerResp { ok: bool, status: u16, data: Option<Value> }
+
+fn http() -> reqwest::Client {
+    static C: OnceLock<reqwest::Client> = OnceLock::new();
+    C.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().unwrap()).clone()
+}
+
+async fn worker_request(method: &str, path: &str, token: Option<&str>, body: Option<&Value>) -> WorkerResp {
+    let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+    let mut req = http().request(m, format!("{}{}", crate::account::api_base(), path)).header("Accept", "application/json");
+    if let Some(t) = token { req = req.bearer_auth(t); }
+    if let Some(b) = body { req = req.json(b); }
+    match req.send().await {
+        Ok(res) => {
+            let status = res.status().as_u16();
+            let ok = res.status().is_success();
+            let text = res.text().await.unwrap_or_default();
+            WorkerResp { ok, status, data: serde_json::from_str(&text).ok() }
+        }
+        Err(_) => WorkerResp { ok: false, status: 0, data: None },
     }
+}
+
+fn respond_json(req: Request, status: u16, value: &Value, extra: Vec<Header>) {
+    let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    let mut resp = Response::from_string(body)
+        .with_status_code(StatusCode(status))
+        .with_header(header("Content-Type", "application/json; charset=utf-8"))
+        .with_header(header("Cache-Control", "no-store"));
+    for h in extra { resp = resp.with_header(h); }
+    let _ = req.respond(resp);
+}
+
+fn body_text(req: &mut Request, limit: usize) -> String {
+    let mut buf = Vec::new();
+    let _ = req.as_reader().take(limit as u64).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+fn is_local_api(path: &str) -> bool {
+    matches!(path, "/balance" | "/v1/chat/completions" | "/v1/device-keys" | "/extra-usage"
+        | "/feedback" | "/.netlify/functions/submit-feedback" | "/payment-config"
+        | "/interview" | "/health" | "/terms" | "/refund" | "/changelog" | "/account"
+        | "/checkout" | "/cloud" | "/pricing" | "/app" | "/download" | "/installer")
+}
+
+/// Handles one local-API request. The request is always answered (or explicitly
+/// passed through by returning false) so the static handler never sees it.
+fn handle_local_api(mut req: Request, path: &str) -> bool {
+    use tauri::async_runtime::block_on;
+
+    let origin = req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("origin"))
+        .map(|h| h.value.as_str().to_string()).unwrap_or_default();
+    let cors = || vec![
+        header("Access-Control-Allow-Origin", if origin.is_empty() { "null" } else { origin.as_str() }),
+        header("Access-Control-Allow-Methods", "POST, OPTIONS"),
+        header("Access-Control-Allow-Headers", "Content-Type"),
+        header("Access-Control-Max-Age", "86400"),
+        header("Vary", "Origin"),
+    ];
+
+    if path == "/feedback" || path == "/.netlify/functions/submit-feedback" {
+        if req.method() == &Method::Options {
+            let mut resp = Response::empty(StatusCode(204));
+            for h in cors() { resp = resp.with_header(h); }
+            let _ = req.respond(resp);
+            return true;
+        }
+        if req.method() != &Method::Post {
+            respond_json(req, 405, &json!({ "success": false, "error": "method_not_allowed" }), cors());
+            return true;
+        }
+        let raw = body_text(&mut req, 1024 * 1024);
+        let payload: Option<Value> = serde_json::from_str(&raw).ok();
+        let sent = match payload.as_ref() {
+            Some(p) => block_on(worker_request("POST", "/api/feedback", None, Some(p))),
+            None => WorkerResp { ok: false, status: 0, data: None },
+        };
+        if !sent.ok {
+            if let Some(p) = payload.as_ref() {
+                let file = crate::util::user_data().join("feedback.jsonl");
+                if crate::util::ensure_dir(&crate::util::user_data()) {
+                    use std::io::Write;
+                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+                        let _ = writeln!(f, "{}", json!({ "at": crate::util::now_iso(), "payload": p }));
+                    }
+                }
+            }
+        }
+        respond_json(req, 200, &json!({ "success": true, "stored": true }), cors());
+        return true;
+    }
+
+    let token = block_on(crate::account::ensure_fresh_session())
+        .and_then(|s| s.get("access_token").and_then(|t| t.as_str()).map(String::from))
+        .unwrap_or_default();
+
+    match path {
+        "/health" => {
+            respond_json(req, 200, &json!({ "ok": true, "service": "fonix-local", "time": crate::util::now_iso() }), vec![]);
+            true
+        }
+        "/interview" => {
+            if req.method() == &Method::Get {
+                respond_json(req, 200, &json!({ "success": true, "available": false, "campaign": null, "status": null, "done": 0 }), vec![]);
+            } else {
+                respond_json(req, 404, &json!({ "success": false, "error": "not_available", "code": "not_available" }), vec![]);
+            }
+            true
+        }
+        "/balance" => {
+            if token.is_empty() {
+                respond_json(req, 200, &json!({ "success": true, "balanceUsd": 0, "usedUsd": 0, "cloudActive": false, "plan": null, "message": "Sign in to use Fonix Cloud." }), vec![]);
+                return true;
+            }
+            let r = block_on(worker_request("GET", "/api/me/balance", Some(&token), None));
+            if r.ok {
+                if let Some(data) = r.data.filter(|d| d.is_object()) {
+                    let mut base = serde_json::Map::new();
+                    base.insert("success".into(), json!(true));
+                    base.insert("cloudActive".into(), json!(false));
+                    if let Value::Object(o) = data { for (k, v) in o { base.insert(k, v); } }
+                    respond_json(req, 200, &Value::Object(base), vec![]);
+                    return true;
+                }
+            }
+            let e = block_on(worker_request("GET", "/api/me/entitlement", Some(&token), None));
+            let plan = e.data.as_ref().filter(|_| e.ok)
+                .and_then(|d| d.get("approved")).and_then(|a| a.as_bool()).unwrap_or(false)
+                .then(|| e.data.as_ref().and_then(|d| d.get("plan")).cloned().unwrap_or(Value::Null))
+                .unwrap_or(Value::Null);
+            respond_json(req, 200, &json!({ "success": true, "balanceUsd": 0, "usedUsd": 0, "cloudActive": false, "plan": plan, "message": "Fonix Cloud balance is unavailable right now." }), vec![]);
+            true
+        }
+        "/v1/chat/completions" | "/v1/device-keys" | "/extra-usage" => {
+            if token.is_empty() {
+                respond_json(req, 401, &json!({ "error": { "message": "Sign in to use Fonix Cloud.", "code": "not_signed_in" }, "success": false }), vec![]);
+                return true;
+            }
+            let raw = body_text(&mut req, 8 * 1024 * 1024);
+            let body: Option<Value> = if raw.trim().is_empty() { None } else {
+                match serde_json::from_str(&raw) { Ok(v) => Some(v), Err(_) => {
+                    respond_json(req, 400, &json!({ "error": { "message": "Invalid request body.", "code": "bad_request" }, "success": false }), vec![]);
+                    return true;
+                } }
+            };
+            let method = if req.method() == &Method::Get { "GET" } else { "POST" };
+            let req_ref = if method == "GET" { None } else { body.as_ref() };
+            let r = block_on(worker_request(method, path, Some(&token), req_ref));
+            if r.status == 404 {
+                respond_json(req, 503, &json!({ "error": { "message": "Fonix Cloud is not available yet. Add your own API key in Settings.", "code": "cloud_not_configured" }, "success": false }), vec![]);
+                return true;
+            }
+            if r.status == 0 {
+                respond_json(req, 503, &json!({ "error": { "message": "Could not reach Fonix Cloud. Add your own API key in Settings to keep working.", "code": "cloud_unreachable" }, "success": false }), vec![]);
+                return true;
+            }
+            let payload = r.data.unwrap_or(Value::Null);
+            let status = if r.status == 0 { 502 } else { r.status };
+            respond_json(req, status, &payload, vec![]);
+            true
+        }
+        "/payment-config" => {
+            let r = block_on(worker_request("GET", "/api/config/public", None, None));
+            let mut merged = match r.data.as_ref().and_then(|d| d.get("config")).and_then(|c| c.as_object()).cloned() {
+                Some(o) => o,
+                None => serde_json::Map::new(),
+            };
+            let site = merged.get("siteUrl").and_then(|s| s.as_str()).unwrap_or("").trim().trim_end_matches('/').to_string();
+            if !site.to_ascii_lowercase().starts_with("https://") {
+                merged.insert("siteUrl".into(), json!(crate::account::api_base()));
+            }
+            let mut out = serde_json::Map::new();
+            out.insert("success".into(), json!(true));
+            out.insert("config".into(), Value::Object(merged.clone()));
+            for (k, v) in merged { out.insert(k, v); }
+            respond_json(req, 200, &Value::Object(out), vec![]);
+            true
+        }
+        _ if ["/terms", "/refund", "/changelog", "/account", "/checkout", "/cloud", "/pricing", "/app", "/download", "/installer"].contains(&path) => {
+            let target = format!("{}{}", crate::account::api_base(), req.url());
+            let resp = Response::empty(StatusCode(302))
+                .with_header(header("Location", &target))
+                .with_header(header("Cache-Control", "no-store"));
+            let _ = req.respond(resp);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn serve(req: Request, dist: &Path, media: &Path) {
     let url = req.url().to_string();
     if url.len() > 2048 {
         return respond_status(req, 414, "");
@@ -87,7 +277,18 @@ fn serve(req: Request, dist: &Path, media: &Path) {
     if decoded.contains('\0') {
         return respond_status(req, 400, "");
     }
-
+    // Local API first (health, feedback, cloud routes, website redirects);
+    // everything else is the renderer bundle and its media.
+    if is_local_api(&decoded) {
+        if handle_local_api(req, &decoded) { return; }
+        return;
+    }
+    if req.method() != &Method::Get && req.method() != &Method::Head {
+        let _ = req.respond(
+            Response::empty(StatusCode(405)).with_header(header("Allow", "GET, HEAD")),
+        );
+        return;
+    }
     let is_media = decoded.starts_with("/videos/");
     let root = if is_media { media } else { dist };
     let rel = if is_media {
