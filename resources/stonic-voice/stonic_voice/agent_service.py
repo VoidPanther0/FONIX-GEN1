@@ -135,7 +135,25 @@ class ClaudeAgentLLMService(LLMService):
         parent_pid: int = 0,
         **kwargs: Any,
     ) -> None:
-        super().__init__(settings=LLMSettings(model=config.model), **kwargs)
+        # Pipecat har field ka mukammal settings maangta hai (start par
+        # validate_complete): jo is dimagh ke paas nahi, un ke liye None.
+        default_settings = LLMSettings(
+            model=config.model,
+            system_instruction=None,
+            temperature=None,
+            max_tokens=None,
+            top_p=None,
+            top_k=None,
+            frequency_penalty=None,
+            presence_penalty=None,
+            seed=None,
+            filter_incomplete_user_turns=None,
+            user_turn_completion_config=None,
+        )
+        settings = kwargs.pop("settings", None)
+        if settings is not None:
+            default_settings.apply_update(settings)
+        super().__init__(settings=default_settings, **kwargs)
         self._channel = channel
         self._bridge = bridge
         self._brain = AgentBrain(config, listener=self._on_brain, call_app=bridge.call if bridge else None, screen=screen)

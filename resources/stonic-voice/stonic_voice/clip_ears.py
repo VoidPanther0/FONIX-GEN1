@@ -57,6 +57,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import STTService
 from pipecat.utils.time import time_now_iso8601
 
@@ -319,7 +320,13 @@ class ClipSTTService(STTService):
         timeout_secs: float = TIMEOUT_SECS,
         **kwargs: Any,
     ) -> None:
-        super().__init__(**kwargs)
+        # Pipecat har field ka mukammal settings maangta hai (start par
+        # validate_complete): model/language is service ke paas nahi — None.
+        default_settings = STTSettings(model=None, language=None)
+        settings = kwargs.pop("settings", None)
+        if settings is not None:
+            default_settings.apply_update(settings)
+        super().__init__(settings=default_settings, **kwargs)
         self._transcriber = transcriber
         self._vocabulary = [str(word) for word in (vocabulary or []) if str(word).strip()][:24]
         self._turn_listener = turn_listener
@@ -334,6 +341,12 @@ class ClipSTTService(STTService):
         self.clips_done = 0
 
     def can_generate_metrics(self) -> bool:
+        return False
+
+    @property
+    def supports_ttfs(self) -> bool:
+        # Push-to-talk: baari ka band hona app batati hai, is liye
+        # "awaaz band -> final" ka koi alag naap nahi (Pipecat ka apna qaida).
         return False
 
     # ── Pipecat ke darwaze ──
