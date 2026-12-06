@@ -498,7 +498,6 @@ fn attach_wallpaper(app: &AppHandle) {
     {
         let Some(win) = app.get_webview_window("wallpaper") else { fail_wallpaper(app, "window"); return; };
         let Some(hwnd) = hwnd_of(&win) else { fail_wallpaper(app, "no_window"); return; };
-        let _ = win.show();
         let _ = win.set_ignore_cursor_events(true);
         match win::attach(hwnd) {
             Ok(mode) => {

@@ -139,6 +139,10 @@ pub fn wallpaper_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, "wallpaper", WebviewUrl::External(url.parse().ok()?))
         .title("Fonix Wallpaper")
         .inner_size(64.0, 64.0)
+        // Parda par dikhe bina render ho: chhupi WebView2 apna pehla frame
+        // nahi banati, aur wallpaper pehle frame par hi "tayyar" kehti hai.
+        // attach ise phir icons ke peeche poora phaila deta hai.
+        .position(-10000.0, -10000.0)
         .decorations(false)
         .background_color(Color(4, 6, 10, 255))
         .always_on_top(false)
@@ -148,7 +152,7 @@ pub fn wallpaper_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .maximizable(false)
         .minimizable(false)
         .focused(false)
-        .visible(false)
+        .visible(true)
         .initialization_script(init)
         .build()
         .ok()
