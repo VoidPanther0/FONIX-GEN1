@@ -110,6 +110,7 @@ fn status() -> Value {
 
 /// Called on quit by the integrator if the relay is ever implemented; with the
 /// relay unavailable this only makes sure the state is idle.
+#[allow(dead_code)]
 pub fn shutdown() {
     let mut guard = lock();
     guard.active = false;

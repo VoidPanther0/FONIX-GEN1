@@ -378,7 +378,6 @@ async fn fetch_release(feed: &FeedConfig) -> Result<Option<Release>, String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut saw_missing = false;
     for extension in ["yml", "json"] {
         let url = format!("{}/{}.{}", feed.url, feed.channel, extension);
         let response = match client
@@ -399,7 +398,6 @@ async fn fetch_release(feed: &FeedConfig) -> Result<Option<Release>, String> {
         };
         let status = response.status().as_u16();
         if status == 404 || status == 403 {
-            saw_missing = true;
             continue;
         }
         if !response.status().is_success() {
@@ -413,7 +411,6 @@ async fn fetch_release(feed: &FeedConfig) -> Result<Option<Release>, String> {
             return Ok(Some(release));
         }
     }
-    let _ = saw_missing;
     Ok(None)
 }
 
@@ -771,12 +768,13 @@ async fn install(app: &AppHandle) -> Value {
         json!({ "status": "installing", "version": ready.version }),
     );
 
-    // Give the IPC reply a moment to reach the renderer, then leave the way the
-    // Electron updater did (app.exit after handing over to the installer).
+    // Give the IPC reply a moment to reach the renderer, then leave through the
+    // app's own quit path (shell::request_quit), the way Electron's updater
+    // handed over to the installer and quit.
     let app_handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1200));
-        app_handle.exit(0);
+        crate::shell::request_quit(&app_handle);
     });
     json!({ "success": true, "installing": true, "version": ready.version })
 }

@@ -244,6 +244,13 @@ fn encode_jpeg(bytes: &[u8], max_side: u32, quality: u32) -> Option<Vec<u8>> {
     }
 }
 
+/// Re-encodes arbitrary picture bytes as a `data:image/jpeg;base64,…` URL.
+/// Used by awareness screenshots (same Windows pipeline as photo memories).
+pub fn jpeg_data_url(bytes: &[u8], max_side: u32, quality: u32) -> Option<String> {
+    let jpeg = encode_jpeg(bytes, max_side, quality)?;
+    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
+}
+
 fn thumbnail_data_url(path: &Path, side: u32) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() > MAX_INPUT_BYTES { return None; }

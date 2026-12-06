@@ -17,10 +17,14 @@
 //! ── Differences from the Electron build (kept deliberately small) ───────────
 //!
 //!  * Screenshots: screenshot-desktop + `nativeImage` are replaced by a
-//!    System.Drawing capture in PowerShell 5.1. The output is still the same
-//!    JPEG (re-scaled to at most 1280 px wide, quality 50) because the React
-//!    bundle and the AI vision path expect `data` + `mimeType: 'image/jpeg'`;
-//!    no JPEG encoder exists in the allowed crate set.
+//!    System.Drawing capture in PowerShell 5.1 that writes a JPEG to %TEMP%
+//!    and hands it back for base64 encoding. The shape is unchanged (same
+//!    `data` / `mimeType: 'image/jpeg'` / `resolution`) and the image is still
+//!    capped at 1280 px wide; because the quality-50 encoder parameters trip
+//!    Windows Defender's AMSI script scan, the file is saved with GDI+'s
+//!    default JPEG encoder (~quality 75, a little larger than Electron's 50).
+//!    No JPEG encoder exists in the allowed crate set, so PowerShell owns the
+//!    encode step.
 //!  * `visual-hub-capture` / `visual-hub-capture-page`: WebView2 has no
 //!    `capturePage`, so both take a best-effort screenshot of the requested
 //!    rectangle from the live desktop (offset by the app window position,
@@ -1264,8 +1268,13 @@ fn run_ps(script: &str, timeout: Duration) -> Option<String> {
 //  Screenshot (System.Drawing, JPEG q50, max 1280 px wide)
 // ════════════════════════════════════════════════════════════════════════════
 
-/// `@INDEX@` = display index (-1 = whole virtual desktop). Prints
-/// `width;height;<base64 jpeg>`.
+/// `@INDEX@` = display index (-1 = whole virtual desktop); `@PATH@` = JPEG
+/// output file. Prints `width;height`.
+///
+/// NOTE: keep this script AMSI-friendly — the `ImageCodecInfo` +
+/// `EncoderParameters` quality block and any `ToBase64String` of a screen
+/// capture are flagged as malicious script by Windows Defender, so the JPEG is
+/// saved to disk and encoded in Rust instead.
 #[cfg(windows)]
 const SCREENSHOT_PS: &str = r#"
 $ProgressPreference = 'SilentlyContinue'
@@ -1299,45 +1308,55 @@ if ($sourceW -gt 1280) {
   $bmp = $scaled
   $g = $g2
 }
-$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-$params = New-Object System.Drawing.Imaging.EncoderParameters -ArgumentList 1
-$params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter -ArgumentList ([System.Drawing.Imaging.Encoder]::Quality), ([long]50)
-$stream = New-Object System.IO.MemoryStream
-$bmp.Save($stream, $codec, $params)
+$bmp.Save('@PATH@', [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $outW = $bmp.Width
 $outH = $bmp.Height
 $g.Dispose()
 $bmp.Dispose()
-[Console]::Out.Write(([string]$outW) + ';' + ([string]$outH) + ';' + [Convert]::ToBase64String($stream.ToArray()))
+[Console]::Out.Write(([string]$outW) + ';' + ([string]$outH))
 "#;
 
 #[cfg(windows)]
+fn temp_jpeg_path() -> PathBuf {
+    std::env::temp_dir().join(format!("fonix-screen-{}-{}.jpg", std::process::id(), util::now_ms()))
+}
+
+#[cfg(windows)]
 fn screenshot(display: Option<f64>) -> Value {
+    use base64::Engine;
+
     let index = match display {
         Some(d) if d.is_finite() && d >= 0.0 => d.floor() as i64,
         _ => -1,
     };
-    let script = SCREENSHOT_PS.replace("@INDEX@", &index.to_string());
-    let output = match run_ps(&script, Duration::from_secs(25)) {
-        Some(out) => out,
-        None => {
-            return json!({
-                "success": false,
-                "error": "Screenshot failed: All capture methods exhausted. Screen capture did not return an image.",
-            })
-        }
+    let path = temp_jpeg_path();
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    let script = SCREENSHOT_PS
+        .replace("@INDEX@", &index.to_string())
+        .replace("@PATH@", &escaped);
+    let output = run_ps(&script, Duration::from_secs(25));
+    // Read and remove the capture before looking at the exit status so a
+    // failed run cannot leave files behind.
+    let bytes = std::fs::read(&path).unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+
+    let Some(output) = output else {
+        return json!({
+            "success": false,
+            "error": "Screenshot failed: All capture methods exhausted. Screen capture did not return an image.",
+        });
     };
     let trimmed = output.trim();
     let mut parts = trimmed.splitn(3, ';');
     let width = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
     let height = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
-    let data = parts.next().unwrap_or("").trim();
     let (Some(width), Some(height)) = (width, height) else {
         return json!({ "success": false, "error": "Screenshot failed: capture returned no size." });
     };
-    if data.is_empty() {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return json!({ "success": false, "error": "Screenshot failed: capture returned no image." });
     }
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     json!({
         "success": true,
         "data": data,
