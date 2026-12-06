@@ -520,4 +520,12 @@ mod tests {
         let data = [0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff, b'h', b'e', b'l', b'l', b'o', 0x1f, 0x54, 0x08, 0x9d];
         assert_eq!(inflate(&data).unwrap(), b"hello");
     }
+
+    #[test]
+    fn inflates_a_dynamic_huffman_stream() {
+        // node: zlib.deflateSync("The quick brown fox jumps over the lazy dog. ".repeat(20))
+        let hex: Vec<u8> = (0..63).map(|i| u8::from_str_radix(&"789c0bc94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d5228c94855c849acaa5448c94fd7530819553caa785431b515030047a5431c"[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        let text = String::from_utf8(inflate(&hex).unwrap()).unwrap();
+        assert_eq!(text, "The quick brown fox jumps over the lazy dog. ".repeat(20));
+    }
 }
