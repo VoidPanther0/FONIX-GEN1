@@ -277,9 +277,10 @@ fn scan(dir: &Path) -> Vec<ScanNote> {
         let parsed = parse_note(&raw);
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64).unwrap_or(0);
+        let image = note_image(&parsed);
         notes.push(ScanNote {
             rel, abs, mtime, size: meta.len(), name: parsed.name, description: parsed.description,
-            kind: parsed.kind, has_header: parsed.has_header, image: note_image(&parsed),
+            kind: parsed.kind, has_header: parsed.has_header, image,
         });
     }
     notes.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.rel.cmp(&b.rel)));
@@ -597,7 +598,7 @@ fn command(dir: &Path, args: &Map<String, Value>, session: &str) -> Value {
                 let text = args.get("file_text").and_then(|v| v.as_str()).unwrap_or("");
                 check_size(text, &target.virtual_path)?;
                 if scan(dir).len() >= MAX_FILES { return Err("Error: the memory directory is full. Merge or delete files that are no longer relevant first.".into()); }
-                write_atomic(&target.abs, if target.is_index { text.to_string() } else { stamp_note(text, session) }).map_err(|e| e.to_string())?;
+                write_atomic(&target.abs, &if target.is_index { text.to_string() } else { stamp_note(text, session) }).map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true, "text": format!("File created successfully at: {}", target.virtual_path), "changed": target.virtual_path }))
             }
             "str_replace" => {
@@ -886,7 +887,6 @@ fn write_note(path: &str, text: &str) -> Value {
         let parsed = parse_note(&body);
         append_index_lines(&dir, &[backfill_line(&t.rel, &parsed.description)]);
     }
-    util::emit_event_only();
     json!({ "ok": true, "text": format!("Saved {}.", t.virtual_path), "changed": t.virtual_path })
 }
 

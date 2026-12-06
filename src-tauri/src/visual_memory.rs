@@ -582,6 +582,7 @@ fn face_photo_path(id: &str) -> Option<PathBuf> {
     if owner.is_empty() || safe.is_empty() { None } else { Some(faces_root().join(format!("{owner}-{safe}.jpg"))) }
 }
 
+#[derive(Clone)]
 struct Person {
     id: String,
     name: String,

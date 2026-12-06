@@ -5,7 +5,6 @@
 //! state, battery, a screenshot on demand, the day ledger, and the
 //! `awareness:event` heartbeats. All of it is local — nothing is uploaded.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
@@ -125,6 +124,7 @@ fn private_title(title: &str) -> bool {
 
 const PRIVATE_APPS: &[&str] = &["keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane", "nordpass", "enpass"];
 
+#[derive(Clone)]
 struct Focus {
     app: String,
     title: String,
@@ -406,24 +406,25 @@ pub async fn dispatch(
     match channel {
         "awareness:configure" => {
             let enabled = util::arg_bool(args, "enabled", false);
-            let mut s = lock();
-            if enabled && !s.running {
-                s.running = true;
-                s.generation += 1;
-                s.boot_at = util::now_ms_i64();
-                s.active_since = util::now_ms_i64();
-                s.focus = Some(current_focus());
-                load_ledger(&mut s);
-                let generation = s.generation;
-                drop(s);
-                spawn_ticks(app.clone(), generation);
-            } else if !enabled && s.running {
-                s.running = false;
-                s.generation += 1;
-                s.focus = None;
-                save_ledger(&s);
+            let mut spawn: Option<u64> = None;
+            {
+                let mut s = lock();
+                if enabled && !s.running {
+                    s.running = true;
+                    s.generation += 1;
+                    s.boot_at = util::now_ms_i64();
+                    s.active_since = util::now_ms_i64();
+                    s.focus = Some(current_focus());
+                    load_ledger(&mut s);
+                    spawn = Some(s.generation);
+                } else if !enabled && s.running {
+                    s.running = false;
+                    s.generation += 1;
+                    s.focus = None;
+                    save_ledger(&s);
+                }
             }
-            drop(s);
+            if let Some(generation) = spawn { spawn_ticks(app.clone(), generation); }
             Some(Ok(status()))
         }
         "awareness:snapshot" => Some(Ok(snapshot())),
