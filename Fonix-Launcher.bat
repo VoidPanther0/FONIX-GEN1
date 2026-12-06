@@ -61,12 +61,12 @@ if errorlevel 1 goto install_fail
 
 echo.
 echo [2/5] Installing UI dependencies...
-call npm --prefix "Stonic\Desktop UI" install
+call npm --prefix "Desktop UI" install
 if errorlevel 1 goto install_fail
 
 echo.
-echo [INFO] Verifying Electron binary...
-call :ensure_electron
+echo [INFO] Verifying Rust^/Cargo (Tauri)...
+call :ensure_rust
 if errorlevel 1 goto install_fail
 
 echo.
@@ -103,21 +103,20 @@ pause
 if "%~1"=="return" exit /b 1
 goto menu
 
-:ensure_electron
-rem Make sure Electron's binary is present; repair it if not.
-if exist "node_modules\electron\dist\electron.exe" if exist "node_modules\electron\path.txt" exit /b 0
-echo [INFO] Electron binary missing. Repairing...
-call node scripts\ensure-electron.js
-if errorlevel 1 (
-  echo [ERROR] Could not install Electron. Run Install first or reinstall electron.
-  exit /b 1
-)
-exit /b 0
+:ensure_rust
+rem Tauri dev run needs cargo (Rust) + a C linker (MinGW). Add the usual
+rem winget/rustup locations even if this terminal predates the installs.
+if exist "%USERPROFILE%\.cargo\bin\cargo.exe" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+where cargo >nul 2>nul
+if not errorlevel 1 exit /b 0
+echo [ERROR] Rust^/cargo not found. Install https://rustup.rs and MinGW
+echo         ^(winget install BrechtSanders.WinLibs.POSIX.UCRT^), then reopen this launcher.
+exit /b 1
 
 :run
 call :check_node
 if errorlevel 1 goto menu
-call :ensure_electron
+call :ensure_rust
 if errorlevel 1 (
   pause
   goto menu
@@ -136,12 +135,12 @@ goto run
 :website
 call :check_node
 if errorlevel 1 goto menu
-if not exist "Stonic AI WEBSIDE\package.json" (
-  echo [ERROR] "Stonic AI WEBSIDE" folder not found.
+if not exist "Fonix Ai Webside\package.json" (
+  echo [ERROR] "Fonix Ai Webside" folder not found.
   pause
   goto menu
 )
-pushd "Stonic AI WEBSIDE"
+pushd "Fonix Ai Webside"
 if not exist node_modules call npm install
 call npm run dev
 popd

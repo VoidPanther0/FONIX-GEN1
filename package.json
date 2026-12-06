@@ -8,7 +8,9 @@
     "start": "npm run build:ui && node scripts/start.js tauri",
     "start:electron": "npm run build:ui && electron .",
     "start:old-ui": "electron .",
-    "build:ui": "npm --prefix \"Stonic/Desktop UI\" run build",
+    "build:ui": "npm --prefix \"Desktop UI\" run build",
+    "tauri:build": "npm run build:ui && node scripts/start.js tauri-build",
+    "dev:ui": "npm --prefix \"Desktop UI\" run dev",
     "postinstall": "cd node_modules/better-sqlite3 && prebuild-install -r electron -t 34.5.8 --force",
     "test": "node scripts/start.js test",
     "build:python-runtime": "node scripts/start.js python-runtime",
@@ -117,7 +119,7 @@
           ]
         }
       ],
-      "icon": "Stonic/Desktop UI/public/logo.png",
+      "icon": "Desktop UI/public/logo.png",
       "artifactName": "Fonix-Setup-${version}.${ext}"
     },
     "nsis": {

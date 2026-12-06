@@ -52,7 +52,9 @@ const { createPaths } = require('./main/shared/paths');
 // UI folder: STONIC_UI_DIR override, else the freshly built React UI (Desktop UI/dist), else the original bundle.
 const UI_DIR = (() => {
   const fs0 = require('fs');
-  const cands = [process.env.STONIC_UI_DIR, path.join(__dirname, 'Desktop UI', 'dist'), path.join(__dirname, 'Desktop UI (old bundle)')];
+  // Repo layout: UI lives at <root>/Desktop UI (moved out of Stonic/). Packaged
+  // stage (.stage/Stonic) still carries it at Stonic/Desktop UI/dist (see protect-js.js).
+  const cands = [process.env.STONIC_UI_DIR, path.join(__dirname, '..', 'Desktop UI', 'dist'), path.join(__dirname, 'Desktop UI', 'dist'), path.join(__dirname, 'Desktop UI (old bundle)')];
   return cands.find((d) => d && fs0.existsSync(path.join(d, 'index.html'))) || cands[2];
 })();
 // Packaged: electron-builder extraResources puts videos in <install>/resources/videos

@@ -427,11 +427,11 @@ function verifyPackage() {
   })();
 }
 
-// ---------- Tauri dev run ----------
+// ---------- Tauri dev run / build ----------
 
 // A terminal opened before Rust/MinGW were installed has no cargo on PATH; add the usual
 // install locations ourselves so `npm start` works from any terminal.
-function tauriDev() {
+function tauriEnv() {
   const dirs = [path.join(os.homedir(), '.cargo', 'bin')];
   const pkgs = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
   try {
@@ -441,17 +441,28 @@ function tauriDev() {
     }
   } catch { /* winget packages dir absent: rely on PATH */ }
   const sep = path.delimiter;
-  const env = { ...process.env, PATH: dirs.filter((d) => fs.existsSync(d)).join(sep) + sep + (process.env.PATH || '') };
-  const r = spawnSync('cargo', ['run', ...flags], { stdio: 'inherit', cwd: path.join(root, 'src-tauri'), env }) // tauri-build resolves resource paths from the cwd;
-  if (r.error) { console.error('[start] cargo not found. Install Rust (rustup) and MinGW, see AGENTS.md.'); process.exit(1); }
+  return { ...process.env, PATH: dirs.filter((d) => fs.existsSync(d)).join(sep) + sep + (process.env.PATH || '') };
+}
+
+function runCargo(args) {
+  const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+  const r = spawnSync(cargo, args, { stdio: 'inherit', cwd: path.join(root, 'src-tauri'), env: tauriEnv() });
+  if (r.error) {
+    console.error('[start] cargo not found (' + r.error.message + '). Install Rust (https://rustup.rs) and MinGW (winget install BrechtSanders.WinLibs.POSIX.UCRT), then reopen the terminal.');
+    process.exit(1);
+  }
   process.exit(r.status || 0);
 }
+
+function tauriDev() { runCargo(['run', ...flags]); }
+function tauriBuild() { runCargo(['build', '--release', ...flags]); }
 
 // ---------- dispatch ----------
 
 const commands = {
   app,
   tauri: tauriDev,
+  'tauri-build': tauriBuild,
   test: () => process.exit(smokeTest() ? 1 : 0),
   'python-runtime': pythonRuntime,
   'python-embed': pythonEmbed,

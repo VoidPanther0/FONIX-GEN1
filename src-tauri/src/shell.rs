@@ -133,7 +133,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![ipc::ipc_invoke, ipc::ipc_send])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let dist = resolve_dir(&handle, "ui", "../Stonic/Desktop UI/dist");
+            let dist = resolve_dir(&handle, "ui", "../Desktop UI/dist");
+            if !dist.join("index.html").exists() {
+                eprintln!("[Fonix] UI build not found at {} — run `npm run build:ui` first.", dist.display());
+            }
             let media = resolve_dir(&handle, "videos", "../resources/videos");
             let port = ui_server::start(dist, media)?;
             app.manage(AppState {

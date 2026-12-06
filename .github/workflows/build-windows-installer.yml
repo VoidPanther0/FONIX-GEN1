@@ -39,14 +39,14 @@ jobs:
       - name: Cache Desktop UI node_modules
         uses: actions/cache@v4
         with:
-          path: "Stonic/Desktop UI/node_modules"
-          key: desktop-ui-modules-${{ runner.os }}-${{ hashFiles('Stonic/Desktop UI/package-lock.json') }}
+          path: "Desktop UI/node_modules"
+          key: desktop-ui-modules-${{ runner.os }}-${{ hashFiles('Desktop UI/package-lock.json') }}
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v6
 
       - name: Install desktop UI dependencies
-        run: npm --prefix "Stonic/Desktop UI" ci
+        run: npm --prefix "Desktop UI" ci
 
       - name: Build UI, runtimes and Bytenode/obfuscation stage
         env:

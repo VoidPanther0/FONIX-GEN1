@@ -55,9 +55,16 @@ function main() {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
   fs.cpSync(SRC, OUT, { recursive: true, filter: (s) => !/[\\/](node_modules|src|\.vite)([\\/]|$)/.test(s) && !/Desktop UI \(old bundle\)/.test(s) });
-  // keep only the built UI (Desktop UI/dist); drop its project files
+  // Built UI now lives at <root>/Desktop UI/dist (outside Stonic/). Copy it into
+  // the stage so the packaged Electron app keeps the Stonic/Desktop UI/dist layout.
+  const uiSrc = path.join(ROOT, 'Desktop UI', 'dist');
   const uiDir = path.join(OUT, 'Desktop UI');
-  if (fs.existsSync(uiDir)) for (const f of fs.readdirSync(uiDir)) if (f !== 'dist') fs.rmSync(path.join(uiDir, f), { recursive: true, force: true });
+  if (fs.existsSync(path.join(uiSrc, 'index.html'))) {
+    fs.rmSync(uiDir, { recursive: true, force: true });
+    fs.cpSync(uiSrc, path.join(uiDir, 'dist'), { recursive: true });
+  } else if (fs.existsSync(uiDir)) {
+    for (const f of fs.readdirSync(uiDir)) if (f !== 'dist') fs.rmSync(path.join(uiDir, f), { recursive: true, force: true });
+  }
 
   // Embed the update-verification PUBLIC key (Ed25519, base64 of the 32 raw bytes) at build time.
   // Set STONIC_UPDATE_PUBKEY in CI (repository variable; a public key is not a secret). Unset = unchanged behaviour.
