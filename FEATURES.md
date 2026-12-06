@@ -1645,3 +1645,5 @@
 - Job build: windows-latest, npm ci, build.
 - Writes releases on tags.
 - Complete.
+- BLA 3.8.0 (Node 24 step) hardens only the renderer particles worker on .stage before electron-builder. NOT covered by BLA: .jsc bytecode, main.js, preload.js, 4.4 MB renderer bundle (BLA runs out of memory), WASM/vendor, Python runtimes, SQLite.
+- Gates: `node scripts/start.js verify-stage` (before/after BLA) and `verify-package` (installer, asar, fuses, runtimes, SQLite, app launch) must pass before upload/release.

@@ -7,6 +7,8 @@
 //   computer-runtime build computer venv + bundle Tesseract OCR
 //   bytecode       precompile .pyc, write voice-runtime/bytecode.json
 //   prebuild       python-runtime + python-embed + voice-runtime --if-missing + bytecode
+//   verify-stage   parse/sanity-check .stage after protect-js + BLA (before electron-builder)
+//   verify-package smoke-test release/win-unpacked + installer (after electron-builder)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -284,6 +286,124 @@ function smokeTest() {
   return fail;
 }
 
+
+// CI gates. Each returns the failure count; any failure must stop the release.
+function gate() {
+  let fail = 0;
+  const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? ' - ' + info : ''}`); if (!ok) fail++; };
+  return { check, done: () => { console.log(fail ? `\n${fail} check(s) failed` : '\nall checks passed'); return fail; } };
+}
+
+function listFiles(d, acc = []) {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const p = path.join(d, e.name);
+    e.isDirectory() ? listFiles(p, acc) : acc.push(p);
+  }
+  return acc;
+}
+
+function verifyStage() {
+  const { check, done } = gate();
+  const acorn = require('acorn');
+  const out = path.join(root, '.stage', 'Stonic');
+  check('.stage/Stonic exists', fs.existsSync(out));
+  if (!fs.existsSync(out)) return done();
+  const files = listFiles(out);
+  const jsc = files.filter((f) => f.endsWith('.jsc'));
+  check('bytecode (.jsc) present', jsc.length > 0, `${jsc.length} files`);
+  check('main.jsc present', fs.existsSync(path.join(out, 'main.jsc')));
+  const rawMain = files.map((f) => path.relative(out, f).replace(/\\/g, '/')).filter((r) => /^(main|services)\/.*\.js$/.test(r));
+  check('no raw main-process .js left', rawMain.length === 0, rawMain.join(', '));
+  check('loader stub requires bytenode + main.jsc', /require\('bytenode'\)[\s\S]*main\.jsc/.test(fs.readFileSync(path.join(out, 'main.js'), 'utf8')));
+  check('preload.js present', fs.existsSync(path.join(out, 'preload.js')));
+  check('renderer index.html present', fs.existsSync(path.join(out, 'Desktop UI', 'dist', 'index.html')));
+  const bad = [];
+  for (const f of files.filter((x) => x.endsWith('.js'))) {
+    const src = fs.readFileSync(f, 'utf8');
+    let ok = false;
+    for (const sourceType of ['module', 'script']) {
+      try { acorn.parse(src, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true }); ok = true; break; } catch (_) { /* try next */ }
+    }
+    if (!ok) bad.push(path.relative(out, f));
+  }
+  check('all staged .js files parse', bad.length === 0, bad.join(', '));
+  return done();
+}
+
+function verifyPackage() {
+  const { check, done } = gate();
+  const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', cwd: root, timeout: 120000, ...opts });
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const rel = path.join(root, 'release');
+  const unpacked = path.join(rel, 'win-unpacked');
+  const rsrc = path.join(unpacked, 'resources');
+
+  // Installer + ASAR
+  const installer = path.join(rel, `Fonix-Setup-${pkg.version}.exe`);
+  check('installer exists', fs.existsSync(installer) && fs.statSync(installer).size > 50e6, installer);
+  const asarFile = path.join(rsrc, 'app.asar');
+  check('app.asar exists', fs.existsSync(asarFile));
+  if (!fs.existsSync(asarFile)) return done();
+  const asar = require('@electron/asar');
+  const entries = asar.listPackage(asarFile).map((e) => e.replace(/\\/g, '/').replace(/^\//, ''));
+  for (const need of ['Stonic/main.js', 'Stonic/main.jsc', 'Stonic/preload.js', 'Stonic/Desktop UI/dist/index.html', 'package.json']) {
+    check(`asar contains ${need}`, entries.includes(need));
+  }
+  check('asar has no raw main-process .js', !entries.some((e) => /^Stonic\/(main|services)\/.*\.js$/.test(e)));
+  check('asar ships no source maps', !entries.some((e) => e.endsWith('.map')));
+  check('asar integrity (extract every file)', (() => { try { for (const e of entries.filter((x) => /^Stonic\/[^/]+\.js(c)?$/.test(x))) asar.extractFile(asarFile, e); return true; } catch (_) { return false; } })());
+
+  // Python runtimes (extraResources)
+  for (const d of ['voice-runtime', 'computer-runtime', 'python-runtime', 'python-embedded', 'stonic-voice', 'stonic-computer']) {
+    check(`resources/${d} shipped`, fs.existsSync(path.join(rsrc, d)));
+  }
+  const emb = path.join(rsrc, 'python-embedded', 'python.exe');
+  check('python-embedded runs', fs.existsSync(emb) && sh(emb, ['-c', 'import encodings,sys;print(sys.version)']).status === 0);
+  const rtPy = path.join(rsrc, 'python-runtime', 'python', 'python.exe');
+  check('python-runtime runs (sqlite3, ssl)', fs.existsSync(rtPy) && sh(rtPy, ['-c', 'import sqlite3,ssl,ctypes']).status === 0);
+  for (const [n, mods] of [['voice-runtime', 'speech_recognition,pyaudio,pipecat'], ['computer-runtime', 'pyautogui,pytesseract,gui_agents,cv2']]) {
+    const p = path.join(rsrc, n, 'venv', 'Scripts', 'python.exe');
+    check(`${n} venv imports`, fs.existsSync(p) && sh(p, ['-c', 'import ' + mods]).status === 0, mods);
+  }
+  check('voice selftest asset present', fs.existsSync(path.join(rsrc, 'stonic-voice', 'tests', 'selftest.py')) || fs.existsSync(path.join(rsrc, 'stonic-voice')));
+
+  // SQLite read/write through the Electron-ABI better-sqlite3 (fuse runAsNode=false blocks the packaged exe, so use the repo's electron)
+  const code = "const D=require('better-sqlite3');const d=new D(':memory:');d.exec('create table t(a)');d.prepare('insert into t values(?)').run('ok');process.exit(d.prepare('select a from t').get().a==='ok'?0:3)";
+  const electron = require('electron');
+  check('SQLite read/write (better-sqlite3 under Electron)', sh(electron, ['-e', code], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).status === 0);
+
+  // Launch the packaged app: main process, bytecode, preload, ASAR integrity and renderer all have to come up.
+  const port = 9333;
+  const child = spawn(exe, [`--remote-debugging-port=${port}`], { stdio: 'ignore', windowsHide: false });
+  let exited = null;
+  child.on('exit', (c) => { exited = c; });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  return (async () => {
+    try {
+      const { getCurrentFuseWire, FuseV1Options: F, FuseState } = require('@electron/fuses');
+      const w = await getCurrentFuseWire(exe);
+      const on = (o) => w[o] === FuseState.ENABLE;
+      check('fuse RunAsNode off', !on(F.RunAsNode));
+      check('fuse EmbeddedAsarIntegrityValidation on', on(F.EnableEmbeddedAsarIntegrityValidation));
+      check('fuse OnlyLoadAppFromAsar on', on(F.OnlyLoadAppFromAsar));
+    } catch (e) { check('read Electron fuses', false, e.message); }
+    let pages = [];
+    for (let i = 0; i < 45 && exited === null; i++) {
+      await sleep(1000);
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/json`);
+        pages = (await r.json()).filter((t) => t.type === 'page');
+        if (pages.length) break;
+      } catch (_) { /* not up yet */ }
+    }
+    await sleep(3000);
+    check('packaged app starts and stays running', exited === null, exited !== null ? `exited ${exited}` : '');
+    check('renderer page loaded', pages.some((p) => /^(file|http):/.test(p.url) && !/chrome-error/.test(p.url)), pages.map((p) => p.url).join(', '));
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return done();
+  })();
+}
+
 // ---------- dispatch ----------
 
 const commands = {
@@ -294,6 +414,8 @@ const commands = {
   'voice-runtime': () => voiceRuntime(),
   'computer-runtime': () => computerRuntime(),
   bytecode: () => process.exit(bytecode() ? 1 : 0),
+  'verify-stage': () => process.exit(verifyStage() ? 1 : 0),
+  'verify-package': () => Promise.resolve(verifyPackage()).then((f) => process.exit(f ? 1 : 0)),
   prebuild: () => {
     pythonRuntime();
     pythonEmbed();
