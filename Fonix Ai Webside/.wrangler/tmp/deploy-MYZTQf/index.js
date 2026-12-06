@@ -944,9 +944,46 @@ var LICENSE_MESSAGES = {
 };
 var HTTP_FOR_CODE = { invalid_key: 404, key_in_use: 409, device_mismatch: 409, expired: 403, revoked: 403, too_many_attempts: 429 };
 var firstObj = /* @__PURE__ */ __name((d) => isObj3(d) ? d : Array.isArray(d) && isObj3(d[0]) ? d[0] : null, "firstObj");
+var LICENSE_REQUEST_DAYS = 3;
+var REQUEST_MESSAGES = {
+  ok: "Your 3-day license request has been recorded.",
+  cooldown: "You already sent a request. You can send a new request after 3 days.",
+  active_license: "Your license is still active. You can request a new key after it expires.",
+  bad_device: "Paste your Device ID from Fonix \u2192 Settings \u2192 Subscription \u2192 Copy device ID.",
+  not_signed_in: "Sign in required."
+};
+async function licenseRequestStatus(env, token) {
+  const r = await rest(env, "rpc/license_request_status", { method: "POST", token, body: {} });
+  if (r.status === 404) {
+    return {
+      available: false,
+      canRequest: false,
+      lastRequestAt: null,
+      nextRequestAt: null,
+      cooldownDays: LICENSE_REQUEST_DAYS,
+      durationDays: LICENSE_REQUEST_DAYS,
+      hasActiveLicense: false,
+      licenseExpiresAt: null
+    };
+  }
+  if (!r.ok) return null;
+  const o = firstObj(r.data);
+  if (!o) return null;
+  return {
+    available: true,
+    canRequest: o.can_request === true,
+    lastRequestAt: typeof o.last_request_at === "string" ? o.last_request_at : null,
+    nextRequestAt: typeof o.next_request_at === "string" ? o.next_request_at : null,
+    cooldownDays: typeof o.cooldown_days === "number" ? o.cooldown_days : LICENSE_REQUEST_DAYS,
+    durationDays: typeof o.duration_days === "number" ? o.duration_days : LICENSE_REQUEST_DAYS,
+    hasActiveLicense: o.has_active_license === true,
+    licenseExpiresAt: typeof o.license_expires_at === "string" ? o.license_expires_at : null
+  };
+}
+__name(licenseRequestStatus, "licenseRequestStatus");
 async function licenseStatus(env, token, deviceId) {
   const r = await rest(env, "rpc/license_status", { method: "POST", token, body: { p_device_id: deviceId } });
-  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
+  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
   if (!r.ok) return null;
   const o = firstObj(r.data) ?? {};
   return {
@@ -955,6 +992,7 @@ async function licenseStatus(env, token, deviceId) {
     plan: typeof o.plan === "string" ? o.plan : null,
     deviceMatch: o.device_match === true,
     keyHint: typeof o.key_hint === "string" ? o.key_hint : null,
+    keyValue: typeof o.key_value === "string" ? o.key_value : null,
     deviceName: typeof o.device_name === "string" ? o.device_name : null,
     expiresAt: typeof o.expires_at === "string" ? o.expires_at : null,
     daysLeft: typeof o.days_left === "number" ? o.days_left : null,
@@ -977,10 +1015,73 @@ var done = /* @__PURE__ */ __name((res, s) => {
 }, "done");
 async function handleLicense(req, env, url) {
   const p = url.pathname;
-  if (p !== "/api/license/activate" && p !== "/api/license/status") return null;
+  if (p !== "/api/license/activate" && p !== "/api/license/status" && p !== "/api/license/request") return null;
   const a = await authenticate(req, env, url);
   if (!a) return fail(401, "not_signed_in", "Sign in required.");
   const { s } = a;
+  if (p === "/api/license/request") {
+    if (req.method === "GET") {
+      const st = await licenseRequestStatus(env, s.token);
+      if (!st) return done(fail(502, "license_unavailable", "Could not check your request status right now."), s);
+      if (!st.available) return done(fail(503, "license_unavailable", "License requests are not set up yet."), s);
+      return done(json({
+        ok: true,
+        canRequest: st.canRequest,
+        lastRequestAt: st.lastRequestAt,
+        nextRequestAt: st.nextRequestAt,
+        cooldownDays: st.cooldownDays,
+        durationDays: st.durationDays,
+        hasActiveLicense: st.hasActiveLicense,
+        licenseExpiresAt: st.licenseExpiresAt
+      }), s);
+    }
+    if (req.method !== "POST") return done(fail(405, "method_not_allowed"), s);
+    if (a.viaCookie && !isSameSiteRequest(req, url)) return done(fail(403, "bad_origin", "Cross-site request blocked."), s);
+    if (rateLimited(`licreq:${s.user.id}`, 6, 10 * 6e4) || rateLimited(`licreq-ip:${clientIp(req)}`, 20, 10 * 6e4)) {
+      return done(json({ ok: false, code: "too_many_attempts", message: "Too many attempts. Please wait a few minutes and try again." }, 429), s);
+    }
+    const b2 = await readJson(req, 8 * 1024);
+    const deviceId2 = typeof b2?.deviceId === "string" ? b2.deviceId.trim() : "";
+    const note = (typeof b2?.note === "string" ? b2.note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim() : "").slice(0, 600);
+    if (!DEVICE_RE.test(deviceId2)) return done(json({ ok: false, code: "bad_device", message: REQUEST_MESSAGES.bad_device }, 400), s);
+    const r2 = await rest(env, "rpc/request_license", {
+      method: "POST",
+      token: s.token,
+      body: { p_device_id: deviceId2, p_note: note || null }
+    });
+    if (r2.status === 404) return done(fail(503, "license_unavailable", "License requests are not set up yet."), s);
+    const o2 = firstObj(r2.data);
+    if (!r2.ok || !o2) return done(fail(502, "license_unavailable", "Could not save your request right now. Try again shortly."), s);
+    const code2 = typeof o2.code === "string" ? o2.code : o2.ok === true ? "ok" : "unknown";
+    if (o2.ok === true) {
+      return done(json({
+        ok: true,
+        code: "ok",
+        message: REQUEST_MESSAGES.ok,
+        durationDays: typeof o2.duration_days === "number" ? o2.duration_days : LICENSE_REQUEST_DAYS,
+        nextRequestAt: typeof o2.next_request_at === "string" ? o2.next_request_at : null
+      }), s);
+    }
+    if (code2 === "cooldown") {
+      return done(json({
+        ok: false,
+        code: code2,
+        message: REQUEST_MESSAGES.cooldown,
+        nextRequestAt: typeof o2.next_request_at === "string" ? o2.next_request_at : null
+      }, 429), s);
+    }
+    if (code2 === "active_license") {
+      return done(json({
+        ok: false,
+        code: code2,
+        message: REQUEST_MESSAGES.active_license,
+        expiresAt: typeof o2.expires_at === "string" ? o2.expires_at : null
+      }, 409), s);
+    }
+    if (code2 === "not_signed_in") return done(fail(401, "not_signed_in", REQUEST_MESSAGES.not_signed_in), s);
+    if (code2 === "bad_device") return done(json({ ok: false, code: code2, message: REQUEST_MESSAGES.bad_device }, 400), s);
+    return done(json({ ok: false, code: code2, message: REQUEST_MESSAGES[code2] || "This request could not be saved." }, 400), s);
+  }
   if (p === "/api/license/status") {
     if (req.method !== "GET") return done(fail(405, "method_not_allowed"), s);
     const deviceId2 = url.searchParams.get("deviceId") || "web-account";
@@ -994,6 +1095,7 @@ async function handleLicense(req, env, url) {
       plan: st.plan,
       deviceMatch: st.deviceMatch,
       keyHint: st.keyHint,
+      licenseKey: st.keyValue,
       deviceName: st.deviceName,
       expiresAt: st.expiresAt,
       daysLeft: st.daysLeft,
@@ -1777,6 +1879,30 @@ async function downloadDynamic(env, url) {
   return new Response(upstream.body, { status: 200, headers });
 }
 __name(downloadDynamic, "downloadDynamic");
+var EXE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
+async function downloadExe(env, url) {
+  if (!env.RELEASES) return fail(404, "not_found", "R2 bucket not bound.");
+  let name = "";
+  try {
+    name = decodeURIComponent(url.pathname.slice("/dl/exe/".length));
+  } catch {
+  }
+  if (!EXE_NAME_RE.test(name)) return fail(404, "not_found");
+  const obj = await env.RELEASES.get(name);
+  if (!obj) return fail(404, "not_found");
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "content-disposition": `attachment; filename="${name}"`,
+    "cache-control": "public, max-age=3600",
+    "x-content-type-options": "nosniff",
+    "accept-ranges": "bytes",
+    ...PUBLIC_CORS
+  });
+  if (obj.httpEtag) headers.set("etag", obj.httpEtag);
+  headers.set("content-length", String(obj.size));
+  return new Response(obj.body, { status: 200, headers });
+}
+__name(downloadExe, "downloadExe");
 async function handleUpdate(req, env, url) {
   const p = url.pathname;
   if (req.method !== "GET" && req.method !== "HEAD") return null;
@@ -1785,6 +1911,7 @@ async function handleUpdate(req, env, url) {
   if (p === "/api/update/pubkey") return pubkey(env);
   if (p === "/api/releases") return releaseList(env);
   if (p.startsWith("/dl/dynamic/")) return downloadDynamic(env, url);
+  if (p.startsWith("/dl/exe/")) return downloadExe(env, url);
   if (p === "/staged/latest.json") {
     return json({ ok: false, error: "no_staged_channel" }, 404, { "cache-control": "no-store" });
   }
@@ -1820,7 +1947,7 @@ async function guardedAsset(req, env, url, adminOnly) {
   return out;
 }
 __name(guardedAsset, "guardedAsset");
-var worker_default = {
+var index_default = {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -1844,186 +1971,7 @@ var worker_default = {
     return env.ASSETS.fetch(req);
   }
 };
-
-// node_modules/wrangler/templates/middleware/middleware-ensure-req-body-drained.ts
-var drainBody = /* @__PURE__ */ __name(async (request, env, _ctx, middlewareCtx) => {
-  try {
-    return await middlewareCtx.next(request, env);
-  } finally {
-    try {
-      if (request.body !== null && !request.bodyUsed) {
-        const reader = request.body.getReader();
-        while (!(await reader.read()).done) {
-        }
-      }
-    } catch (e) {
-      console.error("Failed to drain the unused request body.", e);
-    }
-  }
-}, "drainBody");
-var middleware_ensure_req_body_drained_default = drainBody;
-
-// node_modules/wrangler/templates/middleware/middleware-miniflare3-json-error.ts
-function reduceError(e) {
-  return {
-    name: e?.name,
-    message: e?.message ?? String(e),
-    stack: e?.stack,
-    cause: e?.cause === void 0 ? void 0 : reduceError(e.cause)
-  };
-}
-__name(reduceError, "reduceError");
-var jsonError = /* @__PURE__ */ __name(async (request, env, _ctx, middlewareCtx) => {
-  try {
-    return await middlewareCtx.next(request, env);
-  } catch (e) {
-    const error = reduceError(e);
-    const body = JSON.stringify(error);
-    const headers = {
-      "Content-Type": "application/json",
-      "MF-Experimental-Error-Stack": "true"
-    };
-    const encoded = encodeURIComponent(body);
-    if (encoded.length <= 8192) {
-      headers["MF-Experimental-Error-Stack-Payload"] = encoded;
-    }
-    return new Response(body, { status: 500, headers });
-  }
-}, "jsonError");
-var middleware_miniflare3_json_error_default = jsonError;
-
-// .wrangler/tmp/bundle-fYNsxl/middleware-insertion-facade.js
-var __INTERNAL_WRANGLER_MIDDLEWARE__ = [
-  middleware_ensure_req_body_drained_default,
-  middleware_miniflare3_json_error_default
-];
-var middleware_insertion_facade_default = worker_default;
-
-// node_modules/wrangler/templates/middleware/common.ts
-var __facade_middleware__ = [];
-function __facade_register__(...args) {
-  __facade_middleware__.push(...args.flat());
-}
-__name(__facade_register__, "__facade_register__");
-function __facade_invokeChain__(request, env, ctx, dispatch, middlewareChain) {
-  const [head, ...tail] = middlewareChain;
-  const middlewareCtx = {
-    dispatch,
-    next(newRequest, newEnv) {
-      return __facade_invokeChain__(newRequest, newEnv, ctx, dispatch, tail);
-    }
-  };
-  return head(request, env, ctx, middlewareCtx);
-}
-__name(__facade_invokeChain__, "__facade_invokeChain__");
-function __facade_invoke__(request, env, ctx, dispatch, finalMiddleware) {
-  return __facade_invokeChain__(request, env, ctx, dispatch, [
-    ...__facade_middleware__,
-    finalMiddleware
-  ]);
-}
-__name(__facade_invoke__, "__facade_invoke__");
-
-// .wrangler/tmp/bundle-fYNsxl/middleware-loader.entry.ts
-var __Facade_ScheduledController__ = class ___Facade_ScheduledController__ {
-  constructor(scheduledTime, cron, noRetry) {
-    this.scheduledTime = scheduledTime;
-    this.cron = cron;
-    this.#noRetry = noRetry;
-  }
-  scheduledTime;
-  cron;
-  static {
-    __name(this, "__Facade_ScheduledController__");
-  }
-  #noRetry;
-  noRetry() {
-    if (!(this instanceof ___Facade_ScheduledController__)) {
-      throw new TypeError("Illegal invocation");
-    }
-    this.#noRetry();
-  }
-};
-function wrapExportedHandler(worker) {
-  if (__INTERNAL_WRANGLER_MIDDLEWARE__ === void 0 || __INTERNAL_WRANGLER_MIDDLEWARE__.length === 0) {
-    return worker;
-  }
-  for (const middleware of __INTERNAL_WRANGLER_MIDDLEWARE__) {
-    __facade_register__(middleware);
-  }
-  const fetchDispatcher = /* @__PURE__ */ __name(function(request, env, ctx) {
-    if (worker.fetch === void 0) {
-      throw new Error("Handler does not export a fetch() function.");
-    }
-    return worker.fetch(request, env, ctx);
-  }, "fetchDispatcher");
-  return {
-    ...worker,
-    fetch(request, env, ctx) {
-      const dispatcher = /* @__PURE__ */ __name(function(type, init) {
-        if (type === "scheduled" && worker.scheduled !== void 0) {
-          const controller = new __Facade_ScheduledController__(
-            Date.now(),
-            init.cron ?? "",
-            () => {
-            }
-          );
-          return worker.scheduled(controller, env, ctx);
-        }
-      }, "dispatcher");
-      return __facade_invoke__(request, env, ctx, dispatcher, fetchDispatcher);
-    }
-  };
-}
-__name(wrapExportedHandler, "wrapExportedHandler");
-function wrapWorkerEntrypoint(klass) {
-  if (__INTERNAL_WRANGLER_MIDDLEWARE__ === void 0 || __INTERNAL_WRANGLER_MIDDLEWARE__.length === 0) {
-    return klass;
-  }
-  for (const middleware of __INTERNAL_WRANGLER_MIDDLEWARE__) {
-    __facade_register__(middleware);
-  }
-  return class extends klass {
-    #fetchDispatcher = /* @__PURE__ */ __name((request, env, ctx) => {
-      this.env = env;
-      this.ctx = ctx;
-      if (super.fetch === void 0) {
-        throw new Error("Entrypoint class does not define a fetch() function.");
-      }
-      return super.fetch(request);
-    }, "#fetchDispatcher");
-    #dispatcher = /* @__PURE__ */ __name((type, init) => {
-      if (type === "scheduled" && super.scheduled !== void 0) {
-        const controller = new __Facade_ScheduledController__(
-          Date.now(),
-          init.cron ?? "",
-          () => {
-          }
-        );
-        return super.scheduled(controller);
-      }
-    }, "#dispatcher");
-    fetch(request) {
-      return __facade_invoke__(
-        request,
-        this.env,
-        this.ctx,
-        this.#dispatcher,
-        this.#fetchDispatcher
-      );
-    }
-  };
-}
-__name(wrapWorkerEntrypoint, "wrapWorkerEntrypoint");
-var WRAPPED_ENTRY;
-if (typeof middleware_insertion_facade_default === "object") {
-  WRAPPED_ENTRY = wrapExportedHandler(middleware_insertion_facade_default);
-} else if (typeof middleware_insertion_facade_default === "function") {
-  WRAPPED_ENTRY = wrapWorkerEntrypoint(middleware_insertion_facade_default);
-}
-var middleware_loader_entry_default = WRAPPED_ENTRY;
 export {
-  __INTERNAL_WRANGLER_MIDDLEWARE__,
-  middleware_loader_entry_default as default
+  index_default as default
 };
 //# sourceMappingURL=index.js.map

@@ -524,8 +524,87 @@ mod tests {
     #[test]
     fn inflates_a_dynamic_huffman_stream() {
         // node: zlib.deflateSync("The quick brown fox jumps over the lazy dog. ".repeat(20))
-        let hex: Vec<u8> = (0..63).map(|i| u8::from_str_radix(&"789c0bc94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d5228c94855c849acaa5448c94fd7530819553caa785431b515030047a5431c"[i * 2..i * 2 + 2], 16).unwrap()).collect();
-        let text = String::from_utf8(inflate(&hex).unwrap()).unwrap();
+        let hex = "789c0bc94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d5228c94855c849acaa5448c94fd7530819553caa785431b515030047a5431c";
+        let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        let text = String::from_utf8(inflate(&bytes).unwrap()).unwrap();
         assert_eq!(text, "The quick brown fox jumps over the lazy dog. ".repeat(20));
+    }
+
+    /// A ZIP with stored (uncompressed) entries, enough to exercise zip_entries.
+    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut central: Vec<u8> = Vec::new();
+        let local = |data: &[u8], name: &str| -> Vec<u8> {
+            let mut h = Vec::new();
+            h.extend_from_slice(&0x04034b50u32.to_le_bytes());
+            h.extend_from_slice(&20u16.to_le_bytes());
+            h.extend_from_slice(&0u16.to_le_bytes());
+            h.extend_from_slice(&0u16.to_le_bytes()); // stored
+            h.extend_from_slice(&[0u8; 4]); // time + date
+            h.extend_from_slice(&0u32.to_le_bytes()); // crc
+            h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            h.extend_from_slice(&0u16.to_le_bytes());
+            h.extend_from_slice(name.as_bytes());
+            h.extend_from_slice(data);
+            h
+        };
+        for (name, data) in files {
+            let offset = out.len() as u32;
+            out.extend_from_slice(&local(data, name));
+            central.extend_from_slice(&0x02014b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&[0u8; 4]);
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x06054b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_word_text() {
+        let xml = br#"<w:document><w:body><w:p><w:r><w:t>Hello &amp; hi</w:t></w:r></w:p><w:p><w:r><w:t>second</w:t></w:r></w:p></w:body></w:document>"#;
+        let data = zip(&[("word/document.xml", xml)]);
+        let text = docx_text(&data).unwrap();
+        assert_eq!(text.trim(), "Hello & hi\nsecond");
+    }
+
+    #[test]
+    fn reads_excel_rows() {
+        let shared = br#"<sst><si><t>Name</t></si><si><t>Ammi</t></si><si><t>City</t></si><si><t>Lahore</t></si></sst>"#;
+        let sheet = br#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="s"><v>3</v></c></row></sheetData></worksheet>"#;
+        let data = zip(&[("xl/sharedStrings.xml", shared), ("xl/worksheets/sheet1.xml", sheet)]);
+        let text = xlsx_text(&data).unwrap();
+        assert!(text.contains("Name,City"), "{text}");
+        assert!(text.contains("Ammi,Lahore"), "{text}");
+    }
+
+    #[test]
+    fn reads_pdf_text() {
+        let pdf = b"%PDF-1.4\n1 0 obj<</Length 30>>stream\nBT (Hello PDF) Tj ET\nendstream\nendobj\n%%EOF";
+        assert_eq!(pdf_text(pdf).unwrap(), "Hello PDF");
     }
 }
