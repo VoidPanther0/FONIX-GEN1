@@ -166,12 +166,15 @@ fn read_feed_config(app: &AppHandle) -> Option<FeedConfig> {
     if text.trim().is_empty() {
         return None;
     }
+    let mut provider = String::new();
     let mut url = String::new();
     let mut channel = String::new();
     let mut release_page = String::new();
     for line in text.lines() {
         let line = line.trim();
-        if let Some(value) = yaml_value(line, "url") {
+        if let Some(value) = yaml_value(line, "provider") {
+            provider = value;
+        } else if let Some(value) = yaml_value(line, "url") {
             url = value;
         } else if let Some(value) = yaml_value(line, "channel") {
             channel = value;
@@ -181,6 +184,11 @@ fn read_feed_config(app: &AppHandle) -> Option<FeedConfig> {
     }
     let url = url.trim().trim_end_matches('/').to_string();
     let lower = url.to_ascii_lowercase();
+    // Only electron-builder's `generic` provider lays its files out as
+    // `<url>/<channel>.yml`, which is the one shape this build can read.
+    if !provider.is_empty() && !provider.eq_ignore_ascii_case("generic") {
+        return None;
+    }
     if url.is_empty()
         || lower.contains("updates.invalid")
         || !(lower.starts_with("https://")

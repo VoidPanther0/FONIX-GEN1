@@ -1558,7 +1558,7 @@ fn capture_screen() -> Value {
             return json!({ "ok": false, "error": "locked" });
         }
     }
-    let Some(raw) = util::powershell(&capture_script(), None, false) else {
+    let Some(raw) = util::powershell(&capture_script(), None, true) else {
         return json!({ "ok": false, "error": "capture_failed" });
     };
     let b64 = raw.trim().to_string();
