@@ -1,0 +1,121 @@
+name: Check and Build Windows Installer (Fonix)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: JavaScript syntax check
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=$(git ls-files '*.js' '*.cjs' '*.mjs' | grep -v '^Fonix/Desktop UI'  | grep -v '^node_modules/' || true)
+          if [ -z "$files" ]; then
+            echo "No JavaScript files to check."
+            exit 0
+          fi
+          failed=0
+          while IFS= read -r file; do
+            if ! node --check "$file"; then
+              echo "Syntax error: $file"
+              failed=1
+            fi
+          done <<< "$files"
+          exit $failed
+
+  build-windows-installer:
+    name: Build Windows Installer
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Cache Electron & electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-cache-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache Desktop UI node_modules
+        uses: actions/cache@v4
+        with:
+          path: "Fonix/Desktop UI/node_modules"
+          key: desktop-ui-modules-${{ runner.os }}-${{ hashFiles('Fonix/Desktop UI/package-lock.json') }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Build desktop UI
+        run: npm --prefix "Fonix/Desktop UI" ci && npm run build:ui
+
+      - name: Build Windows installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run build:win
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fonix-windows-installer
+          path: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build-windows-installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fonix-windows-installer
+          path: release
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -1,0 +1,32 @@
+﻿# ---- Dependencies (restored by Fonix-Launcher.bat / npm install) ----
+node_modules/
+
+# ---- Build output ----
+release/
+.stage/
+.astro/
+.wrangler/
+*.tsbuildinfo
+*.map
+
+# ---- Secrets / local config ----
+.env
+.env.*
+!.env.example
+Fonix/config/supabase.json
+
+# ---- Python caches ----
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ---- Logs / temp / OS / editor ----
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+.vscode/
