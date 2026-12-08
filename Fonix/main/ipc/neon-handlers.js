@@ -6,14 +6,15 @@
 // raw exception or a secret. Channel list (also in preload.js allowlist):
 //
 //   neon:status          → which services are configured
-//   neon:db-health       → current_database(), version, time
 //   neon:auth-config     → Auth base URL + JWKS URL (no secrets)
 //   neon:auth-session    → session for a bearer token (null when signed out)
 //   neon:auth-verify     → verified JWT claims
 //   neon:ai-models       → live gateway model catalog
 //   neon:ai-chat         → chat completion through the AI Gateway
 //   neon:function-call   → call a deployed Neon Function by slug
-//   neon:realtime-seal   → sealed live query for the renderer
+//
+// No renderer channel reaches Postgres directly (db-health and realtime-seal
+// were removed), and no database URL or token is ever returned to the renderer.
 
 const { ipcMain } = require('electron');
 const neon = require('../../services/neon');

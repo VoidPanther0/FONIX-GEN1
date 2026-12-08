@@ -46,3 +46,24 @@ Neon branches are copy-on-write and the project keeps a restore window. A branch
 3. **Promote:** point the Worker's `DATABASE_URL` secret at the restored branch only after verification, then redeploy. Keep the old branch until the new one has served traffic.
 
 Never point a restore drill at the production branch. The drill has not been run yet; the steps above are the required procedure.
+
+## Owner checklist (manual actions)
+
+Cloudflare:
+- [ ] Create the staging Worker environment (`env.staging` in `wrangler.jsonc`, distinct name).
+- [ ] Set staging secrets with `wrangler secret put --env staging` (never production values).
+- [ ] Deploy staging, then production only after the staging checks pass.
+
+Neon:
+- [ ] Create a staging branch and note its id (the project role password is shared across branches - use a dedicated role if credentials must be truly separate).
+- [ ] Put the staging pooled/direct URLs in the staging Worker secrets; never in the repo.
+- [ ] Run `npm run neon:migrate` against staging, then `FONIX_DB_TEST=1 node scripts/neon-isolation-check.js`.
+- [ ] Enable/configure Neon Auth for the staging origin and set `NEON_AUTH_BASE_URL`.
+
+Google OAuth:
+- [ ] Add the staging and production Worker origins as authorised redirect URIs.
+- [ ] Verify Google sign-in on staging before enabling app sign-in.
+
+Update signing:
+- [ ] `node scripts/generate-update-keys.js`, commit the public key, store the private key as `UPDATE_SIGNING_KEY` on the Worker.
+- [ ] Publish a release and verify `/api/update/pubkey` matches the shipped key and a signed `/api/update/exe` response verifies.

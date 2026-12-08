@@ -234,6 +234,22 @@ function smokeTest() {
   }
   check('JS syntax (Fonix/, scripts/)', bad.length === 0, bad.join(', '));
 
+  // Module resolution: every relative require() must point at a real file.
+  // (Syntax checks cannot catch a require of a deleted module - the app would
+  // only crash at startup.) Scoped to Fonix/: build scripts contain generated
+  // loader strings such as require('./main.jsc') that are not real imports here.
+  const missingRequires = [];
+  for (const f of walk(path.join(root, 'Fonix'))) {
+    const source = fs.readFileSync(f, 'utf8');
+    for (const m of source.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+      const base = path.resolve(path.dirname(f), m[1]);
+      if (![base, `${base}.js`, `${base}.json`, path.join(base, 'index.js')].some((c) => fs.existsSync(c))) {
+        missingRequires.push(`${path.relative(root, f)} -> ${m[1]}`);
+      }
+    }
+  }
+  check('local require targets exist', missingRequires.length === 0, missingRequires.join(', '));
+
   // Bundled videos (avatar loops + tutorial) and the tutorial id mapping
   const vids = path.join(res, 'videos');
   const avatarClips = ['light-female-1', 'light-female-silk-1', 'light-female-bob-1'].flatMap((n) => [n, n.replace(/-1$/, '-1r')]).map((n) => n + '.mp4');

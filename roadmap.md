@@ -135,6 +135,22 @@ Scope:
 - Staging verification of auth audit events and the full signed-update flow is **blocked** for the same reason.
 - Backup/restore drill executed: the disposable `migration-test` branch was restored into a new branch (`restore-drill`, `br-dark-sun-bdszdzac`). All migrations were already present (skipped) and `scripts/neon-isolation-check.js` passed 13/13 on the restored branch. Procedure in `docs/DEPLOYMENT.md`; the drill branch is left in place for the owner to remove.
 
+**Phase 1.3 progress (2026-12-08, staging readiness):**
+- Security audit executed: no secret patterns (`sk-…`, `AIza…`, `ghp_…`, `nvapi-…`, JWTs, private keys, Postgres URLs) in the desktop UI bundle, website `dist/` or the PWA; `DATABASE_URL` is read only by `Fonix/services/neon/config.js`/`postgres.js` in the main process; the only renderer log match is the PWA logging a JSON parse error (not the token). Concurrent durable rate limiting was already verified (5 of 10 allowed at limit 5).
+- Fixed a startup-crashing regression found by the audit: `services/neon/realtime.js` required the removed `sql-guard` module. `npm test` now checks that every relative `require()` under `Fonix/` resolves, so this cannot silently return.
+- **Blocked:** staging Worker environment, separate staging Neon branch/credentials and secrets; Google sign-in, device registration, refresh/rotation/expiry/revocation and audit-event tests against a deployed staging Worker; staging Ed25519 key provisioning and signed-update tests; auth behaviour when Neon is unavailable. No staging deployment or Cloudflare credentials exist in this environment, and no key pair is generated here because its private half must never appear in a session log.
+- Remote control is explicitly **future scope**: kept disabled and unimplemented, relay design preserved in `docs/REMOTE-CONTROL.md`, and it does not block the authentication foundation.
+
+**Phase 1.4 final review (2026-12-08, re-run against current source):**
+- **Verified locally:** `npm test` (all checks), Electron DPAPI session storage, Desktop UI Vite build, Astro build, Worker typecheck, Worker unit tests (12/12).
+- **Verified against disposable infrastructure:** `npm run neon:migrate` on the `migration-test` branch (all migrations already applied, no-op) and isolation/lifecycle/rate-limit probes 13/13; the earlier restored-branch drill also passed 13/13.
+- **Verified against deployed staging:** none.
+- **Not verified:** Google sign-in, desktop device registration, refresh/rotation/revocation, auth audit persistence and Neon-outage handling on a deployed Worker; the signed-update staging flow.
+- **Requires manual owner action:** Cloudflare staging/production deploy and secrets, a staging Neon branch and credentials, Google OAuth origins, and update signing key provisioning (checklist in `docs/DEPLOYMENT.md`).
+- **Fixed during review:** stale channel comments in `neon-handlers.js`; a startup-crashing `require('./sql-guard')` left in `realtime.js` (no dangling requires remain) plus a new `npm test` check that every relative require under `Fonix/` resolves.
+- **Isolation / RLS evaluation:** the Worker connects as the database owner, so PostgreSQL RLS would not constrain it; isolation today rests on Worker query scoping (reviewed: every user-owned route derives the id from the server session). Recommended hardening is a non-owner runtime role with `SET LOCAL app.user_id` and RLS policies - not implemented.
+- **PWA/remote token exposure:** `Fonix/pwa/app.js` reads `stonic_token` from localStorage but nothing writes it, and the website `/app` page still contains the retired Supabase transport; it fails closed because `/api/config/public` no longer exposes Supabase credentials. Both are dead code for the disabled remote feature; they should be removed when the relay is built. Browser tokens should move to HttpOnly cookies rather than localStorage.
+
 ## Phase 2 — Runtime reliability and cross-platform foundation
 
 **Priority:** P0 · Depends on Phase 1
