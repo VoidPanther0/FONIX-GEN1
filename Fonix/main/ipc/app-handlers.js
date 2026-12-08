@@ -24,6 +24,7 @@ const os = require('os');
 
 const { createPaths } = require('../shared/paths');
 const keyStore = require('../../services/key-store');
+const { createSessionStore } = require('../../services/session-store');
 const { createChatStore } = require('../../services/chat-store');
 const { profileFromAuth } = require('../../services/account-profile');
 const { getApiBase, workerRequest } = require('../../services/local-api');
@@ -53,31 +54,17 @@ const asBool = (value, fallback = false) => (typeof value === 'boolean' ? value 
 const asObject = (value, fallback = {}) => (value && typeof value === 'object' && !Array.isArray(value) ? value : fallback);
 const asArray = (value, fallback = []) => (Array.isArray(value) ? value : fallback);
 
-function sessionPath() {
-  return path.join(app.getPath('userData'), 'fonix-session.json');
-}
-
-/** Older builds wrote supabase-session.json: read it once so nobody is signed out. */function legacySessionPath() {
-  return path.join(app.getPath('userData'), 'supabase-session.json');
+let sessionStore = null;
+function store() {
+  // Created lazily: app.getPath('userData') is only final after bootstrap.
+  if (!sessionStore) sessionStore = createSessionStore({ userDataDir: app.getPath('userData') });
+  return sessionStore;
 }
 
 function loadSession() {
   if (sessionLoaded) return session;
   sessionLoaded = true;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(sessionPath(), 'utf8'));
-    session = parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    try {
-      const old = JSON.parse(fs.readFileSync(legacySessionPath(), 'utf8'));
-      if (old && typeof old === 'object') {
-        session = old;
-        persistSession(old);
-      } else session = null;
-    } catch {
-      session = null;
-    }
-  }
+  session = store().read();
   return session;
 }
 
@@ -85,8 +72,7 @@ function persistSession(next) {
   session = next;
   sessionLoaded = true;
   try {
-    fs.mkdirSync(path.dirname(sessionPath()), { recursive: true });
-    fs.writeFileSync(sessionPath(), JSON.stringify(next, null, 2), 'utf8');
+    store().write(next);
   } catch (error) {
     console.warn('[Auth] Could not save the session:', error && error.message);
   }
@@ -95,12 +81,12 @@ function persistSession(next) {
 function clearSession() {
   const old = session;
   session = null;
-  // Best effort: revoke the refresh token on the server too (fire and forget).
+  // Best effort: revoke the device token on the server too (fire and forget).
   if (old && old.access_token) {
     workerRequest('/api/auth/app/logout', { method: 'POST', token: old.access_token, body: {} }).catch(() => {});
   }
   sessionLoaded = true;
-  try { fs.rmSync(sessionPath(), { force: true }); } catch { /* best effort */ }
+  try { store().clear(); } catch { /* best effort */ }
 }
 
 function sessionFromAuthResponse(data) {

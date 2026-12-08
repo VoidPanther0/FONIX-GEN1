@@ -13,7 +13,7 @@
 | `Fonix/main/ipc/facelock-handlers.js` | IPC for Face Lock: unlock the app by face or PIN. | Added in Fonix: Yes · UI (Settings → Profile → Face Lock, lock screen) · camera face print sent to main, which decides; only the main window may call it · [details](#sachin-main-ipc-facelock-handlers-js) |
 | `Fonix/main/ipc/file-memory-handlers.js` | IPC for the new folder-based memory (notes saved as files). | Added in Fonix: Yes · UI (Memory page) + voice assistants · both voices and the Memory page read/write through `file-memory:*` · [details](#sachin-main-ipc-file-memory-handlers-js) |
 | `Fonix/main/ipc/memory-handlers.js` | IPC for Memory Core: the assistant's long-term memory (remember, recall, forget, reminders). | Added in Fonix: Yes · UI (Memory page) + Automatic (background, during voice chats) · renderer sends conversation turns and queries over `memory:*` · [details](#sachin-main-ipc-memory-handlers-js) |
-| `Fonix/main/ipc/neon-handlers.js` | IPC bridge for the Neon backend (Postgres, Auth, AI Gateway, Functions, Realtime). | Added in Fonix: Yes · UI · `neon:status`, `neon:db-health`, `neon:auth-*`, `neon:ai-*`, `neon:function-call`, `neon:realtime-seal`; each returns `{ ok, data \| error }` · [details](#sachin-main-ipc-neon-handlers-js) |
+| `Fonix/main/ipc/neon-handlers.js` | IPC bridge for the Neon backend (Auth, AI Gateway, Functions). | Added in Fonix: Yes · UI · `neon:status`, `neon:auth-*`, `neon:ai-*`, `neon:function-call`; each returns `{ ok, data \| error }`. No renderer channel reaches Postgres directly (db-health and realtime-seal were removed). · [details](#sachin-main-ipc-neon-handlers-js) |
 | `Fonix/main/ipc/onboarding-handlers.js` | IPC that gives the Onboarding screen real facts about this PC. | Added in Fonix: Yes · UI (Onboarding system scan screen) · `onboarding:machine-scan` reads CPU, RAM, OS, screen using Node `os` and Electron `screen` · [details](#sachin-main-ipc-onboarding-handlers-js) |
 | `Fonix/main/ipc/skills-handlers.js` | IPC for user-made Skills (list, save, delete, toggle, open folder). | Added in Fonix: Yes · UI (Skills page) · skills live as folders in Documents/Stonic Data/skills; both voices read them · [details](#sachin-main-ipc-skills-handlers-js) |
 | `Fonix/main/ipc/system-handlers.js` | IPC for PC control: run commands, files, clipboard, web search, processes, screenshots, notifications. | Added in Fonix: Yes · UI/voice tools (assistant actions)  · assistant tool calls reach these channels; guarded by `services/ipc-policy` · [details](#sachin-main-ipc-system-handlers-js) |
@@ -312,7 +312,7 @@
 
 <a id="sachin-main-ipc-neon-handlers-js"></a>
 ### `Fonix/main/ipc/neon-handlers.js`
-- Channels: `neon:status`, `neon:db-health`, `neon:auth-config`, `neon:auth-session`, `neon:auth-verify`, `neon:ai-models`, `neon:ai-chat`, `neon:function-call`, `neon:realtime-seal`.
+- Channels: `neon:status`, `neon:auth-config`, `neon:auth-session`, `neon:auth-verify`, `neon:ai-models`, `neon:ai-chat`, `neon:function-call`.
 - Uses `Fonix/services/neon`; every reply is `{ ok, data }` or `{ ok, error, status }`, so the renderer never receives a raw exception or a secret.
 - Registered in `main/ipc/index.js`; the channel names are also in the preload allowlist.
 

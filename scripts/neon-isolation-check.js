@@ -13,7 +13,7 @@
 // Apply the schema first with `npm run neon:migrate`.
 
 const path = require('path');
-const { Client } = require('pg');
+const { Client, Pool } = require('pg');
 const crypto = require('crypto');
 
 try { require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true }); } catch { /* optional */ }
@@ -41,6 +41,22 @@ async function main() {
   await client.connect();
   const host = (() => { try { return new URL(raw).hostname; } catch { return 'unknown'; } })();
   console.log(`[isolation] connected to ${host} (transaction will be rolled back)`);
+
+  // Durable rate limit: concurrent callers from separate connections must share one counter.
+  const rlKey = `test:rl:${crypto.randomUUID()}`;
+  try {
+    const pool = new Pool({ connectionString: raw.replace('sslmode=require', 'sslmode=verify-full'), max: 6 });
+    const calls = Array.from({ length: 10 }, () =>
+      pool.query('select public.fonix_rate_limit($1, 5, 60000) as limited', [rlKey]).then((r) => r.rows[0].limited === true));
+    const allowed = (await Promise.all(calls)).filter((limited) => !limited).length;
+    check('rate limit: exactly 5 of 10 concurrent calls allowed', allowed === 5, `allowed=${allowed}`);
+    const after = await pool.query('select public.fonix_rate_limit($1, 5, 60000) as limited', [rlKey]);
+    check('rate limit: next call is limited', after.rows[0].limited === true);
+    await pool.query('delete from public.rate_limits where bucket_key = $1', [rlKey]);
+    await pool.end();
+  } catch (error) {
+    check('rate limit: durable counter', false, error.message);
+  }
 
   const userA = crypto.randomUUID();
   const userB = crypto.randomUUID();
@@ -82,6 +98,35 @@ async function main() {
     check('device token: hash resolves to A only', devA.rows.length === 1 && devA.rows[0].user_id === userA);
     const cross = await client.query('select user_id from public.device_sessions where token_hash = $1 and user_id = $2', [hash(tokenA), userB]);
     check('device token: B cannot claim A token', cross.rows.length === 0);
+
+    // Session lifecycle: the predicate getBearerSession uses must reject expired,
+    // revoked and long-rotated tokens, and rotation must be one-shot.
+    const live = 'token_hash = $1 and revoked_at is null'
+      + ' and (expires_at is null or expires_at > now())'
+      + " and (rotated_at is null or rotated_at > now() - interval '5 minutes')";
+    const lifecycle = [
+      ['expired', { expires_at: "now() - interval '1 hour'" }],
+      ['revoked', { revoked_at: 'now()' }],
+      ['rotated long ago', { rotated_at: "now() - interval '10 minutes'", expires_at: "now() + interval '1 day'" }],
+    ];
+    for (const [label, fields] of lifecycle) {
+      const token = 'fnxd_life_' + crypto.randomBytes(8).toString('hex');
+      const cols = Object.keys(fields);
+      await client.query(
+        `insert into public.device_sessions (user_id, token_hash, device_name, ${cols.join(', ')}) values ($1, $2, 'PC', ${cols.map((c) => fields[c]).join(', ')})`,
+        [userA, hash(token)],
+      );
+      const seen = await client.query(`select 1 from public.device_sessions where ${live}`, [hash(token)]);
+      check(`device token: ${label} token is refused`, seen.rows.length === 0);
+    }
+    const rotateToken = 'fnxd_rot_' + crypto.randomBytes(8).toString('hex');
+    await client.query('insert into public.device_sessions (user_id, token_hash, device_name) values ($1, $2, $3)', [userA, hash(rotateToken), 'PC']);
+    const rotateSql = `update public.device_sessions set rotated_at = now()
+      where token_hash = $1 and revoked_at is null and rotated_at is null
+        and (expires_at is null or expires_at > now()) returning id`;
+    const first = await client.query(rotateSql, [hash(rotateToken)]);
+    const replay = await client.query(rotateSql, [hash(rotateToken)]);
+    check('device token: rotation happens once (replay cannot mint another)', first.rows.length === 1 && replay.rows.length === 0);
   } finally {
     await client.query('rollback');
     await client.end();

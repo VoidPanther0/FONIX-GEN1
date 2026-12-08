@@ -152,9 +152,15 @@ async function start(getWindow) {
 
 function registerRemoteControlHandlers({ getMainWindow, getSession: gs } = {}) {
   getSession = gs;
-  // Keep a listener up while signed in; stop() clears it and the next tick reconnects.
-  autoTimer = setInterval(() => { if (!state) start(getMainWindow).catch(() => {}); }, 30000);
-  setTimeout(() => start(getMainWindow).catch(() => {}), 8000);
+  // The relay used to be Supabase Realtime. cloud-config.js is retired, so
+  // supabaseRealtimeUrl() is '' and start() cannot connect: do not keep a
+  // useless reconnect timer running. A Worker/Neon Realtime relay is Phase 1
+  // remaining work (see roadmap.md).
+  if (supabaseRealtimeUrl()) {
+    // Keep a listener up while signed in; stop() clears it and the next tick reconnects.
+    autoTimer = setInterval(() => { if (!state) start(getMainWindow).catch(() => {}); }, 30000);
+    setTimeout(() => start(getMainWindow).catch(() => {}), 8000);
+  }
   ipcMain.handle('remote-control-start', async () => {
     stoppedByUser = false;
     return { success: await start(getMainWindow) };

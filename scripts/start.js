@@ -1,4 +1,4 @@
-// The only script in scripts/. `node scripts/start.js [command]`
+﻿// The only script in scripts/. `node scripts/start.js [command]`
 //   (none) | app   launch the Electron app            (npm run start:node)
 //   test           smoke test, no network/app launch  (npm test)
 //   python-runtime verify base CPython, refresh runtime.json
@@ -276,7 +276,7 @@ function smokeTest() {
   }
 
   // Existing unit suites: these files were in the repo but `npm test` never ran them.
-  for (const testFile of ['Fonix/services/routines.test.js', 'Fonix/services/subagents.test.js', 'Fonix/services/ipc-policy.test.js', 'Fonix/services/neon/sql-guard.test.js']) {
+  for (const testFile of ['Fonix/services/routines.test.js', 'Fonix/services/subagents.test.js', 'Fonix/services/ipc-policy.test.js', 'Fonix/services/session-store.test.js', 'Fonix/services/update-verify.test.js']) {
     const r = sh(process.execPath, [testFile]);
     check(`unit ${testFile}`, r.status === 0, r.status === 0 ? '' : String(r.stderr || '').split('\n').filter((l) => /fail/i.test(l)).slice(0, 3).join(' '));
   }

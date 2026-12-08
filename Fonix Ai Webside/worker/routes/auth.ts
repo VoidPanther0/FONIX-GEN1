@@ -16,15 +16,15 @@
 //   ANY  /api/auth/<anything else>  -> proxied to Neon Auth (get-session, sign-out, ...)
 
 import {
-  clearCookie, fail, isSameSiteRequest, isSecure, json, parseCookies, rateLimited, readJson,
+  clearCookie, fail, isSameSiteRequest, isSecure, json, parseCookies, readJson,
   safeNextPath, serializeCookie, type Env,
 } from '../lib/http';
 import { exchangeOAuthSession, proxyAuth } from '../lib/auth';
 import { open, safeEqual, seal, sha256b64url, TicketKeyMissing } from '../lib/ticket';
 import {
-  createDeviceToken, getBearerSession, getSession, publicUser, revokeDeviceToken, syncProfile,
+  createDeviceToken, getBearerSession, getSession, publicUser, revokeDeviceToken, rotateDeviceToken, syncProfile,
 } from '../lib/session';
-import { one } from '../lib/neon';
+import { logAuthEvent, one, rateLimit } from '../lib/neon';
 
 const NEXT_COOKIE = 'fnx_next';
 const FLOW_COOKIE = 'fnx_flow';
@@ -54,7 +54,9 @@ function socialRequest(url: URL, callbackURL: string): Request {
 }
 
 function appSession(token: string, user: unknown) {
-  return { access_token: token, refresh_token: token, expires_in: 60 * 60 * 24 * 3650, user };
+  // 30 days is the client's refresh cadence; the token itself is valid for a
+  // year server-side and is rotated on every refresh.
+  return { access_token: token, refresh_token: token, expires_in: 60 * 60 * 24 * 30, user };
 }
 
 /** The user shape the desktop app already reads (Supabase-compatible field names). */
@@ -117,7 +119,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
   }
 
   if (path === '/api/auth/google' && req.method === 'GET') {
-    if (rateLimited(`google:${ip}`, 30, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
+    if (await rateLimit(env, `google:${ip}`, 30, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
     const next = safeNextPath(url.searchParams.get('next'));
     const res = await redirectToProvider(await proxyAuth(socialRequest(url, `${url.origin}/api/auth/callback`), env, url, 'sign-in/social'));
     res.headers.append('set-cookie', serializeCookie(NEXT_COOKIE, next, { maxAge: 600, secure: isSecure(url), path: '/api/auth' }));
@@ -128,18 +130,17 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     const next = safeNextPath(parseCookies(req)[NEXT_COOKIE]);
     const { user, cookies, status } = await exchangeOAuthSession(req, env, url);
     if (!user) {
-      // No tokens or cookies in the log, only what the exchange saw.
-      console.warn('auth.callback.fail', JSON.stringify({
-        status,
-        hasVerifier: url.searchParams.has('neon_auth_session_verifier'),
-        verifierLen: (url.searchParams.get('neon_auth_session_verifier') || '').length,
-        hasCode: url.searchParams.has('code'),
-        hasChallenge: Boolean(parseCookies(req)['__Secure-neon-auth.session_challenge'] || parseCookies(req)['__Secure-neon-auth.session_challange']),
-        cookieNames: Object.keys(parseCookies(req)).filter((k) => k.startsWith('__Secure')).join(','),
-        referer: (req.headers.get('referer') || '').slice(0, 80),
-      }));
+      // Identifiers only: never tokens, cookies or the referer.
+      await logAuthEvent(env, {
+        event: 'sign_in_failed', ip, userAgent: req.headers.get('user-agent'),
+        detail: {
+          status,
+          hasVerifier: url.searchParams.has('neon_auth_session_verifier'),
+          hasCode: url.searchParams.has('code'),
+        },
+      });
     } else {
-      console.log('auth.callback.ok', JSON.stringify({ uid: user.id }));
+      await logAuthEvent(env, { event: 'sign_in_success', userId: user.id, email: user.email, ip, userAgent: req.headers.get('user-agent') });
     }
     const res = new Response(null, {
       status: 302,
@@ -155,7 +156,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
   // We run the Google flow server-side, then hand back a one-time ticket that
   // the app trades for a long-lived device token.
   if (path === '/api/auth/app/start' && req.method === 'GET') {
-    if (rateLimited(`appstart:${ip}`, 20, 60_000)) return appPage('rate_limited');
+    if (await rateLimit(env, `appstart:${ip}`, 20, 60_000)) return appPage('rate_limited');
     const challenge = url.searchParams.get('challenge') || '';
     const state = url.searchParams.get('state') || '';
     if (!/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) return appPage('invalid_link');
@@ -183,7 +184,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
       r.headers.append('set-cookie', clearCookie(FLOW_COOKIE, secure, '/api/auth/app'));
       return r;
     };
-    if (rateLimited(`appcb:${ip}`, 30, 60_000)) return done('error=rate_limited');
+    if (await rateLimit(env, `appcb:${ip}`, 30, 60_000)) return done('error=rate_limited');
     let flow: Record<string, any> | null;
     try {
       flow = await open(env, 'flow', parseCookies(req)[FLOW_COOKIE] || '');
@@ -195,7 +196,12 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     const { user, cookies } = await exchangeOAuthSession(req, env, url);
     if (!user) return done('error=failed');
     await syncProfile(env, user);
-    const deviceToken = await createDeviceToken(env, user.id, req.headers.get('user-agent')?.slice(0, 200) || null);
+    const deviceName = req.headers.get('user-agent')?.slice(0, 200) || null;
+    const deviceToken = await createDeviceToken(env, user.id, deviceName);
+    await logAuthEvent(env, {
+      event: 'device_registered', userId: user.id, email: user.email, ip, userAgent: deviceName,
+      detail: { flow: 'app-signin' },
+    });
     const ticket = await seal(env, 'ticket', { dt: deviceToken, c: flow.c, u: appUser(user), exp: Date.now() + 60_000 });
     const r = done(`ticket=${ticket}&state=${encodeURIComponent(flow.s)}`);
     for (const c of cookies) r.headers.append('set-cookie', c);
@@ -203,7 +209,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
   }
 
   if (path === '/api/auth/app/exchange' && req.method === 'POST') {
-    if (rateLimited(`appex:${ip}`, 20, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
+    if (await rateLimit(env, `appex:${ip}`, 20, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
     const body = await readJson<Record<string, unknown>>(req);
     const ticketStr = typeof body?.ticket === 'string' ? body.ticket : '';
     const verifier = typeof body?.verifier === 'string' ? body.verifier : '';
@@ -221,23 +227,39 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     if (!safeEqual(await sha256b64url(verifier), t.c)) {
       return fail(401, 'bad_verifier', 'This sign-in does not belong to this app session.');
     }
+    await logAuthEvent(env, {
+      event: 'device_token_issued', userId: (t.u && typeof t.u.id === 'string') ? t.u.id : null,
+      ip, userAgent: req.headers.get('user-agent'),
+    });
     return json({ ok: true, session: appSession(t.dt, t.u ?? null) });
   }
 
   if (path === '/api/auth/app/refresh' && req.method === 'POST') {
-    if (rateLimited(`appref:${ip}`, 60, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
+    if (await rateLimit(env, `appref:${ip}`, 60, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
     const body = await readJson<Record<string, unknown>>(req);
     const rt = typeof body?.refresh_token === 'string' ? body.refresh_token : '';
     if (!/^[A-Za-z0-9._-]{6,4096}$/.test(rt)) return fail(400, 'bad_request', 'Invalid request.');
     const probe = new Request(url.origin, { headers: { authorization: `Bearer ${rt}` } });
     const s = await getBearerSession(probe, env);
     if (!s) return fail(401, 'invalid_refresh', 'Session expired. Sign in again.');
-    return json({ ok: true, session: appSession(rt, appUser(s.user)) });
+    // Rotation: the presented token stops working for refresh immediately and
+    // is replaced by a fresh one (the old one keeps a 5 minute grace for calls
+    // already in flight). A replayed token cannot mint another session.
+    const next = await rotateDeviceToken(env, rt, null);
+    if (!next) {
+      await logAuthEvent(env, { event: 'device_refresh_failed', userId: s.user.id, ip });
+      return fail(401, 'invalid_refresh', 'Session expired. Sign in again.');
+    }
+    await logAuthEvent(env, { event: 'device_token_rotated', userId: s.user.id, ip });
+    return json({ ok: true, session: appSession(next, appUser(s.user)) });
   }
 
   if (path === '/api/auth/app/logout' && req.method === 'POST') {
     const m = /^Bearer\s+([A-Za-z0-9._-]{20,4096})$/.exec(req.headers.get('authorization') || '');
-    if (m) await revokeDeviceToken(env, m[1]);
+    if (m) {
+      await revokeDeviceToken(env, m[1]);
+      await logAuthEvent(env, { event: 'device_revoked', ip });
+    }
     return json({ ok: true });
   }
 

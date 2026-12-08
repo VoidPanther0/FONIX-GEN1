@@ -47,14 +47,12 @@ async function workerRequest(pathname, { method = 'GET', body, token, headers = 
   }
 }
 
-/** Access token the app saved after sign-in (same file app-handlers.js writes). */
+/** Access token the app saved after sign-in (same encrypted file app-handlers.js writes). */
 function readStoredToken(dir) {
-  for (const name of ['fonix-session.json', 'supabase-session.json']) {
-    try {
-      const saved = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (saved && typeof saved.access_token === 'string') return saved.access_token;
-    } catch { /* try the next file */ }
-  }
+  try {
+    const saved = createSessionStore({ userDataDir: dir }).read();
+    if (saved && typeof saved.access_token === 'string') return saved.access_token;
+  } catch { /* signed out / unreadable */ }
   return '';
 }
 

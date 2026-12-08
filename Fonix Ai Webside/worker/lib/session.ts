@@ -60,6 +60,9 @@ export async function getBearerSession(req: Request, env: Env): Promise<Session 
     `with s as (
        update public.device_sessions set last_used_at = now()
         where token_hash = $1 and revoked_at is null
+          and (expires_at is null or expires_at > now())
+          -- a token rotated moments ago may finish the request that rotated it
+          and (rotated_at is null or rotated_at > now() - interval '5 minutes')
         returning user_id
      )
      select p.id, p.email, p.display_name, p.avatar_url
@@ -92,12 +95,36 @@ export async function syncProfile(env: Env, user: AuthUser): Promise<void> {
 /** Mint a long-lived device token for the desktop app; only its hash is stored. */
 export async function createDeviceToken(env: Env, userId: string, deviceName: string | null): Promise<string> {
   const token = `fnxd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-  await sql(env, 'insert into public.device_sessions (user_id, token_hash, device_name) values ($1, $2, $3)', [
-    userId,
-    await sha256Hex(token),
-    deviceName,
-  ]);
+  await sql(
+    env,
+    "insert into public.device_sessions (user_id, token_hash, device_name, expires_at) values ($1, $2, $3, now() + interval '365 days')",
+    [userId, await sha256Hex(token), deviceName],
+  );
   return token;
+}
+
+/**
+ * Rotate a device token: the old one is marked rotated (5 minute grace) and a
+ * new one is issued for the same user/device. Returns the new token, or null
+ * when the old token is expired, revoked or already rotated (replay).
+ */
+export async function rotateDeviceToken(env: Env, token: string, deviceName: string | null): Promise<string | null> {
+  const next = `fnxd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+  const row = await one<{ id: string }>(
+    env,
+    `with old as (
+       update public.device_sessions set rotated_at = now()
+        where token_hash = $1 and revoked_at is null and rotated_at is null
+          and (expires_at is null or expires_at > now())
+        returning id, user_id, device_name, device_id
+     )
+     insert into public.device_sessions (user_id, token_hash, device_name, device_id, expires_at, rotated_from)
+     select o.user_id, $2, coalesce($3, o.device_name), o.device_id, now() + interval '365 days', o.id
+       from old o
+     returning id`,
+    [await sha256Hex(token), await sha256Hex(next), deviceName],
+  );
+  return row ? next : null;
 }
 
 export async function revokeDeviceToken(env: Env, token: string): Promise<void> {

@@ -114,7 +114,17 @@ Scope:
 - Verified: `npm run test:worker` (12 tests covering path/cookie/base64/rate-limit helpers and semver ordering) and `npm run typecheck:worker`.
 - Fixed: semver pre-release ordering compared identifiers as text, so `1.2.3-beta.10` sorted below `1.2.3-beta.2`.
 - Hardened: renderer-supplied SQL on the Realtime seal path is now restricted to the event log (`Fonix/services/neon/sql-guard.js`, 10 tests) instead of running arbitrary read-only SQL with the database owner's credentials.
-- Remaining before the exit gate: device-session expiry/rotation, durable (database-backed) rate limiting, auth audit events beyond `admin_audit_log`, encrypted-at-rest desktop session storage, remote control after the Supabase removal, signed update key provisioning, and backup/restore drills.
+- Remaining before the exit gate: remote control after the Supabase removal, a tested backup/restore drill, staging environment separation, and end-to-end sign-in/device tests against a deployed Worker.
+
+**Phase 1.1 progress (2026-12-08):**
+- Renderer-facing direct database access removed: `neon:db-health` and `neon:realtime-seal` are no longer exposed by preload or registered in main (the UI never called them). The desktop renderer can no longer reach Postgres.
+- Desktop session tokens are stored through `Fonix/services/session-store.js`, which uses the Windows DPAPI key store and migrates the legacy plain `supabase-session.json` only after the protected copy is written (7 tests).
+- Device sessions now have expiry, rotation with a 5-minute grace, and replay rejection; the Worker enforces them. Verified at the database layer on a disposable branch (expired / revoked / long-rotated refused, rotation is one-shot).
+- Durable shared rate limiting (`public.fonix_rate_limit`) is used by the sensitive auth endpoints, with the in-memory limiter as fallback. Verified with 10 concurrent connections: exactly 5 of 10 allowed at limit 5.
+- Structured auth audit events (`public.auth_events`) record sign-in success/failure, device registration, token issuance/rotation and revocation - identifiers only, never tokens or passwords.
+- Update metadata verification moved to `Fonix/services/update-verify.js` and now fails closed: no provisioned public key means no update is accepted. `scripts/generate-update-keys.js` provisions the key pair (public key shipped, private key only as a Worker secret). 7 tests.
+- Remote control: root cause confirmed (the Supabase Realtime URL is retired and resolves to ''), the useless reconnect timer is no longer started, and the Worker relay design is still outstanding.
+- Documented in `docs/DEPLOYMENT.md`: environment separation, secrets, migration order and backup/restore procedure (the drill itself is not yet executed).
 
 ## Phase 2 — Runtime reliability and cross-platform foundation
 

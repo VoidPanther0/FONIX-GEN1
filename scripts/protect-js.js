@@ -92,7 +92,10 @@ function main() {
     simplify: true,
     renameGlobals: false,
     identifierNamesGenerator: 'hexadecimal',
-    identifiersPrefix: require('crypto').randomBytes(24).toString('hex'),
+    // Must start with a letter: a digit-leading hex prefix produces invalid
+    // identifiers (e.g. `const 36983d...` = number + identifier) and the
+    // obfuscator then fails with "Identifier directly after number".
+    identifiersPrefix: 'p' + require('crypto').randomBytes(24).toString('hex'),
     stringArray: true,
     stringArrayThreshold: 0.75,
     stringArrayEncoding: ['base64'],

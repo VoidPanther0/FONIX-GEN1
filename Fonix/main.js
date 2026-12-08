@@ -56,6 +56,7 @@ const telemetry = require('./services/telemetry');
 const voiceRuntime = require('./services/voice-runtime');
 const neon = require('./services/neon');
 const { createPaths } = require('./main/shared/paths');
+const { createSessionStore } = require('./services/session-store');
 
 // Renderer build and its media live outside each other (same layout as the
 // packaged app): the UI is loaded over a local HTTP server, not file://, so
@@ -166,25 +167,29 @@ function getMediaDir() {
 /**
  * Is waqt signed-in account ka id (`''` = koi nahi).
  *
- * app-handlers session ko `supabase-session.json` mein likhta hai. mtime badalne
- * par hi dobara parhte hain, taake har memory call disk na chhue. Sign out par
- * file hat jati hai → agla call khud `''` de deta hai.
+ * Session `fonix-session.json` mein DPAPI-encrypted hoti hai (session-store.js).
+ * mtime badalne par hi dobara parhte hain, taake har memory call disk na chhue.
+ * Sign out par file hat jati hai → agla call khud `''` de deta hai.
  */
 function createOwnerProvider(userDataDir) {
-  const sessionFile = path.join(userDataDir, 'supabase-session.json');
+  const sessionStore = createSessionStore({ userDataDir });
   let stamp = null;
   let owner = '';
 
   return () => {
+    const mtime = sessionStore.mtime();
+    if (mtime === null) {
+      stamp = null;
+      owner = '';
+      return owner;
+    }
+    if (stamp === mtime) return owner;
     try {
-      const stat = fs.statSync(sessionFile);
-      if (stamp === null || stat.mtimeMs !== stamp) {
-        const parsed = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
-        owner = String((parsed && parsed.user && parsed.user.id) || '');
-        stamp = stat.mtimeMs;
-      }
+      const parsed = sessionStore.read();
+      owner = String((parsed && parsed.user && parsed.user.id) || '');
+      stamp = sessionStore.mtime() ?? mtime;
     } catch {
-      // File nahi hai / adhoori likhi gayi — agli call phir koshish kare.
+      // Adhoori / na khulne wali file — agli call phir koshish kare.
       stamp = null;
       owner = '';
     }

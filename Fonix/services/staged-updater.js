@@ -121,6 +121,7 @@ const zlib = require('zlib');
 const https = require('https');
 const http = require('http');
 const { spawn } = require('child_process');
+const { readPublicKey, verifySignedPayload } = require('./update-verify');
 const { getMachineId } = require('./machine-id');
 const { createServerClock } = require('./server-clock');
 const serverClock = createServerClock();
@@ -1352,21 +1353,11 @@ function setupStagedUpdater(options) {
   // Ed25519 public key embedded below (or STONIC_UPDATE_PUBKEY). Fail closed:
   // a bad/expired signature or a mismatched request is "no update". With no key
   // embedded yet, only the website release page may be opened (never a download).
-  const UPDATE_PUBLIC_KEY_B64 = process.env.STONIC_UPDATE_PUBKEY || '';
-  const verifyWorkerPayload = (signed, expect) => {
-    if (!UPDATE_PUBLIC_KEY_B64) return null;
-    try {
-      if (!signed || signed.alg !== 'Ed25519') return null;
-      const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(UPDATE_PUBLIC_KEY_B64, 'base64')]);
-      const key = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
-      if (!crypto.verify(null, Buffer.from(signed.payload, 'utf8'), key, Buffer.from(signed.signature, 'base64'))) return null;
-      const p = JSON.parse(signed.payload);
-      const now = serverClock.now();
-      if (!(Date.parse(p.validUntil) > now)) return null;
-      if (p.kind !== 'exe' || p.platform !== expect.platform || p.current !== expect.current) return null;
-      return p;
-    } catch { return null; }
-  };
+  // Public key ships with the app (Fonix/config/update-public-key.txt) or comes
+  // from STONIC_UPDATE_PUBKEY. No key = no update: an unsigned answer is never trusted.
+  const UPDATE_PUBLIC_KEY_B64 = readPublicKey({ filePath: path.join(__dirname, '..', 'config', 'update-public-key.txt') });
+  const verifyWorkerPayload = (signed, expect) =>
+    verifySignedPayload(UPDATE_PUBLIC_KEY_B64, signed, expect, serverClock.now());
   const checkWorkerUpdate = async () => {
     const { getApiBase } = require('./local-api');
     const current = app.getVersion();
@@ -1379,7 +1370,9 @@ function setupStagedUpdater(options) {
     const body = await res.json();
     if (!body || body.disabled) return { version: current, releaseUrl: RELEASES_URL };
     const verified = verifyWorkerPayload(body.signed, { platform: process.platform, current });
-    const src = verified || (UPDATE_PUBLIC_KEY_B64 ? null : body);
+    // Fail closed: without a provisioned public key (or with a bad signature)
+    // there is no trusted update metadata, so nothing is downloaded or opened.
+    const src = verified;
     if (!src) return null;
     if (src.updateAvailable === false) return { version: current, releaseUrl: RELEASES_URL };
     const rel = src.release || null;

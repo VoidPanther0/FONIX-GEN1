@@ -34,7 +34,6 @@ function handler(fn) {
 
 function registerNeonHandlers() {
   ipcMain.handle('neon:status', handler(() => neon.status()));
-  ipcMain.handle('neon:db-health', handler(() => neon.postgres.health()));
   ipcMain.handle('neon:auth-config', handler(() => neon.auth.authConfig()));
   ipcMain.handle('neon:auth-session', handler((token) => neon.auth.getSession(token)));
   ipcMain.handle('neon:auth-verify', handler((token) => neon.auth.verifyToken(token)));
@@ -43,11 +42,6 @@ function registerNeonHandlers() {
   ipcMain.handle('neon:function-call', handler((args) => {
     const input = args || {};
     return neon.functions.call(input.slug, input);
-  }));
-  ipcMain.handle('neon:realtime-seal', handler(async (args) => {
-    const input = args || {};
-    const sealed = await neon.realtime.seal(input.sql, input.params);
-    return { sealed, url: neon.config.realtimeUrl() };
   }));
 }
 
