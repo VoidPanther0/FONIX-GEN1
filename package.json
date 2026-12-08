@@ -127,7 +127,8 @@
             "createDesktopShortcut": true,
             "createStartMenuShortcut": true,
             "shortcutName": "Fonix",
-            "differentialPackage": false
+            "differentialPackage": false,
+            "useZip": true
         },
         "compression": "normal"
     }
