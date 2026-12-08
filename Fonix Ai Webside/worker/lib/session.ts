@@ -116,10 +116,10 @@ export async function rotateDeviceToken(env: Env, token: string, deviceName: str
        update public.device_sessions set rotated_at = now()
         where token_hash = $1 and revoked_at is null and rotated_at is null
           and (expires_at is null or expires_at > now())
-        returning id, user_id, device_name, device_id
+        returning id, user_id, device_name
      )
-     insert into public.device_sessions (user_id, token_hash, device_name, device_id, expires_at, rotated_from)
-     select o.user_id, $2, coalesce($3, o.device_name), o.device_id, now() + interval '365 days', o.id
+     insert into public.device_sessions (user_id, token_hash, device_name, expires_at, rotated_from)
+     select o.user_id, $2, coalesce($3, o.device_name), now() + interval '365 days', o.id
        from old o
      returning id`,
     [await sha256Hex(token), await sha256Hex(next), deviceName],

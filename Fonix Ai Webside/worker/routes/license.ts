@@ -8,9 +8,9 @@
 // in Postgres functions (see neon/migrations/0001_fonix_schema.sql); the key is
 // never logged, stored in plaintext or echoed back.
 
-import { clientIp, fail, isSameSiteRequest, json, rateLimited, readJson, type Env } from '../lib/http';
+import { clientIp, fail, isSameSiteRequest, json, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession, type Session } from '../lib/session';
-import { one } from '../lib/neon';
+import { one, rateLimit } from '../lib/neon';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -164,7 +164,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
     }
     if (req.method !== 'POST') return done(fail(405, 'method_not_allowed'), s);
     if (a.viaCookie && !isSameSiteRequest(req, url)) return done(fail(403, 'bad_origin', 'Cross-site request blocked.'), s);
-    if (rateLimited(`licreq:${s.user.id}`, 6, 10 * 60_000) || rateLimited(`licreq-ip:${clientIp(req)}`, 20, 10 * 60_000)) {
+    if (await rateLimit(env, `licreq:${s.user.id}`, 6, 10 * 60_000) || await rateLimit(env, `licreq-ip:${clientIp(req)}`, 20, 10 * 60_000)) {
       return done(json({ ok: false, code: 'too_many_attempts', message: 'Too many attempts. Please wait a few minutes and try again.' }, 429), s);
     }
     const b = await readJson<Obj>(req, 8 * 1024);
@@ -219,7 +219,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
 
   if (req.method !== 'POST') return done(fail(405, 'method_not_allowed'), s);
   if (a.viaCookie && !isSameSiteRequest(req, url)) return done(fail(403, 'bad_origin', 'Cross-site request blocked.'), s);
-  if (rateLimited(`lic:${s.user.id}`, 10, 10 * 60_000) || rateLimited(`lic-ip:${clientIp(req)}`, 30, 10 * 60_000)) {
+  if (await rateLimit(env, `lic:${s.user.id}`, 10, 10 * 60_000) || await rateLimit(env, `lic-ip:${clientIp(req)}`, 30, 10 * 60_000)) {
     return done(json({ ok: false, code: 'too_many_attempts', message: LICENSE_MESSAGES.too_many_attempts }, 429), s);
   }
   const b = await readJson<Obj>(req, 4 * 1024);

@@ -14,9 +14,9 @@
 // app is documented NEVER to send (prompts, audio, screens, paths, tool args)
 // has a field to land in.
 
-import { clientIp, fail, isSameSiteRequest, json, PUBLIC_CORS, rateLimited, readJson, type Env } from '../lib/http';
+import { clientIp, fail, isSameSiteRequest, json, PUBLIC_CORS, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession } from '../lib/session';
-import { one, sql } from '../lib/neon';
+import { one, rateLimit, sql } from '../lib/neon';
 import { publicShape, scrub } from '../lib/plan-config';
 import { licenseStatus } from './license';
 
@@ -82,7 +82,7 @@ function cleanStep(e: Obj): Obj | null {
 }
 
 async function ingest(req: Request, env: Env, key: 'events' | 'runs' | 'steps', fn: string, clean: (e: Obj) => Obj | null): Promise<Response> {
-  if (rateLimited(`ingest:${clientIp(req)}`, 120, 60_000)) return fail(429, 'rate_limited', undefined, PUBLIC_CORS);
+  if (await rateLimit(env, `ingest:${clientIp(req)}`, 120, 60_000)) return fail(429, 'rate_limited', undefined, PUBLIC_CORS);
   const body = await readJson<Obj>(req, MAX_BODY);
   const list = body && Array.isArray(body[key]) ? (body[key] as unknown[]) : null;
   if (!list) return fail(400, 'bad_request', `Expected { ${key}: [...] }`, PUBLIC_CORS);
@@ -106,7 +106,7 @@ async function ingest(req: Request, env: Env, key: 'events' | 'runs' | 'steps', 
 }
 
 async function feedback(req: Request, env: Env): Promise<Response> {
-  if (rateLimited(`feedback:${clientIp(req)}`, 10, 10 * 60_000)) return fail(429, 'rate_limited', 'Too many messages. Try again later.', PUBLIC_CORS);
+  if (await rateLimit(env, `feedback:${clientIp(req)}`, 10, 10 * 60_000)) return fail(429, 'rate_limited', 'Too many messages. Try again later.', PUBLIC_CORS);
   const b = await readJson<Obj>(req, 32 * 1024);
   const nested = b && isObj(b.payload) ? b.payload : b; // the app's old form posts { payload: {...} }
   const message = nested ? str(nested.message ?? nested.text ?? nested.feedback, 5000) : undefined;
@@ -313,7 +313,7 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
   }
 
   if (p === '/api/leads' && req.method === 'POST') {
-    if (rateLimited(`leads:${clientIp(req)}`, 20, 60_000)) return fail(429, 'rate_limited');
+    if (await rateLimit(env, `leads:${clientIp(req)}`, 20, 60_000)) return fail(429, 'rate_limited');
     const a = await authenticated(req, env, url);
     if (a?.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
     const b = await readJson<Obj>(req, 16 * 1024);

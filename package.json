@@ -11,6 +11,7 @@
         "build:ui": "npm --prefix \"Fonix/Desktop UI\" run build",
         "postinstall": "cd node_modules/better-sqlite3 && prebuild-install -r electron -t 34.5.8 --force",
         "test": "node scripts/start.js test",
+        "verify:session-storage": "electron scripts/verify-session-storage.js",
         "neon:migrate": "node scripts/neon-migrate.js",
         "neon:smoke": "node scripts/neon-smoke.js",
         "build:python-runtime": "node scripts/start.js python-runtime",

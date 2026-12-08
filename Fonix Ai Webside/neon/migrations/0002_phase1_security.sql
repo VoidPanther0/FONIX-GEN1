@@ -8,11 +8,13 @@
 -- Safe to re-run: IF NOT EXISTS / CREATE OR REPLACE.
 
 -- ------------------------------------------------- device session lifecycle
+-- Decision (Phase 1.2): only expiry and rotation are enforced. The earlier
+-- device_id / last_ip columns were never written or checked by the Worker, so
+-- they are not part of the schema: a half-enforced binding is worse than none.
+-- See roadmap.md for the decision record.
 alter table public.device_sessions
   add column if not exists expires_at timestamptz,
-  add column if not exists rotated_at timestamptz,
-  add column if not exists device_id  text,
-  add column if not exists last_ip    text;
+  add column if not exists rotated_at timestamptz;
 
 create index if not exists device_sessions_expiry_idx
   on public.device_sessions (expires_at) where revoked_at is null;

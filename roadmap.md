@@ -126,6 +126,15 @@ Scope:
 - Remote control: root cause confirmed (the Supabase Realtime URL is retired and resolves to ''), the useless reconnect timer is no longer started, and the Worker relay design is still outstanding.
 - Documented in `docs/DEPLOYMENT.md`: environment separation, secrets, migration order and backup/restore procedure (the drill itself is not yet executed).
 
+**Phase 1.2 progress (2026-12-08):**
+- Verified DPAPI session storage inside the real Electron runtime: encryption available, file is a `stonic-dpapi-v1` envelope, no token plaintext, round-trip succeeds (`npm run verify:session-storage`, PASS).
+- Durable rate limiting extended to licence activation/request and telemetry/feedback/leads (auth endpoints were already covered).
+- Device binding decision: **removed**. `device_id` / `last_ip` were never written or enforced; only expiry and rotation are enforced. A half-enforced binding is worse than none; the token is per-account and approval-based. Recorded in migration 0002 and here.
+- Update signing: provisioning steps documented in `docs/DEPLOYMENT.md`; the desktop now fails closed without a key. Key-format compatibility (PKCS#8 Ed25519 from `sign.ts` verified by the desktop verifier) is covered by `update-verify.test.js`. Staging verification is **blocked** (no staging deployment or signing key in this session).
+- Remote control: relay architecture designed in `docs/REMOTE-CONTROL.md` (Worker + one Durable Object per user, hibernatable WebSockets, desktop approval, revocable grants). Implementation is **blocked** on a deployed staging Worker and the phone client.
+- Staging verification of auth audit events and the full signed-update flow is **blocked** for the same reason.
+- Backup/restore drill executed: the disposable `migration-test` branch was restored into a new branch (`restore-drill`, `br-dark-sun-bdszdzac`). All migrations were already present (skipped) and `scripts/neon-isolation-check.js` passed 13/13 on the restored branch. Procedure in `docs/DEPLOYMENT.md`; the drill branch is left in place for the owner to remove.
+
 ## Phase 2 — Runtime reliability and cross-platform foundation
 
 **Priority:** P0 · Depends on Phase 1

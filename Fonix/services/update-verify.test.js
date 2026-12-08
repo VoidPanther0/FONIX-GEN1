@@ -65,6 +65,16 @@ test('non-Ed25519 and malformed blocks are rejected', () => {
   assert.strictEqual(verifySignedPayload(publicKeyB64, null, {}, now), null);
 });
 
+test('the PKCS#8 key material the Worker signs with verifies here', () => {
+  // sign.ts imports UPDATE_SIGNING_KEY as PKCS#8 Ed25519. Same key material,
+  // same signature, verified by the desktop module.
+  const pkcs8 = privateKey.export({ format: 'der', type: 'pkcs8' });
+  const key = crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+  const text = JSON.stringify(valid);
+  const signed = { alg: 'Ed25519', payload: text, signature: crypto.sign(null, Buffer.from(text), key).toString('base64') };
+  assert.ok(verifySignedPayload(publicKeyB64, signed, { platform: 'win32', current: '1.0.0' }, now));
+});
+
 test('readPublicKey prefers the environment, then the file', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fonix-upd-'));
   const file = path.join(dir, 'update-public-key.txt');

@@ -22,6 +22,18 @@ npm run neon:migrate
 
 Applies `Fonix/services/neon/migrations/*.sql` and `Fonix Ai Webside/neon/migrations/*.sql` in filename order, tracked in `_fonix_neon_migrations`. Always run it against a disposable branch first, then the target branch. Migrations are additive (`IF NOT EXISTS` / `CREATE OR REPLACE`); take a branch snapshot before any migration that rewrites data.
 
+## Signed updates
+
+The desktop accepts update metadata only when it verifies against a public key shipped with the app (`Fonix/services/update-verify.js`). Provision it once:
+
+1. `node scripts/generate-update-keys.js` — writes `Fonix/config/update-public-key.txt` (commit it) and prints the PKCS#8 private key once.
+2. `cd "Fonix Ai Webside" && npx wrangler secret put UPDATE_SIGNING_KEY` and paste the private key. Keep `UPDATE_KEY_ID` in `wrangler.jsonc` in sync (default `k1`).
+3. Deploy, then compare `GET /api/update/pubkey` with the committed public key: they must match.
+4. Publish a release through the admin panel and check `/api/update/exe?current=<old>&platform=win32` returns a `signed` block whose payload verifies against the shipped key (`Fonix/services/update-verify.test.js` covers the verification itself).
+5. Negative check: tamper with the payload in a test client and confirm the desktop treats it as "no update".
+
+Without a provisioned key the desktop accepts no update at all (fail closed). The staging steps above are **not executed yet** in this repository.
+
 ## Backup and restore
 
 Neon branches are copy-on-write and the project keeps a restore window. A branch or a point-in-time branch is the backup primitive:
