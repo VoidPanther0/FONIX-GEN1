@@ -78,19 +78,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Cache Desktop UI node_modules
-        uses: actions/cache@v4
-        with:
-          path: "Fonix/Desktop UI/node_modules"
-          key: desktop-ui-modules-${{ runner.os }}-${{ hashFiles('Fonix/Desktop UI/package-lock.json') }}
-
       - name: Setup uv
         uses: astral-sh/setup-uv@v6
 
-      # `install` (not `ci`) so the cached node_modules above is reused instead of
-      # deleted; the actual Vite build runs once via prebuild:win inside build:win.
+      # The Vite build itself runs once via prebuild:win inside build:win.
       - name: Install desktop UI dependencies
-        run: npm --prefix "Fonix/Desktop UI" install --prefer-offline --no-audit --no-fund
+        run: npm --prefix "Fonix/Desktop UI" ci
 
       - name: Build Windows installer
         env:
