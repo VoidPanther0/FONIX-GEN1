@@ -210,6 +210,7 @@ export default function RoutinesPanel({ playClick }) {
   };
 
   const removeRoutine = async (routine) => {
+    if (typeof window !== "undefined" && window.confirm && !window.confirm(`Delete "${routine.name}"?`)) return;
     try {
       await invoke("routines:remove", routine.id);
       setNotice(`Removed "${routine.name}"`);

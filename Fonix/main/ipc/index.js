@@ -16,6 +16,7 @@ const { registerTutorialHandlers } = require('./tutorial-handlers');
 const { registerRemoteControlHandlers } = require('../../services/remote-control');
 const { registerSubagentHandlers } = require('./subagent-handlers');
 const { registerRoutineHandlers } = require('./routine-handlers');
+const { registerNeonHandlers } = require('./neon-handlers');
 
 // Shared state for cross-module access (set by main.js after window creation)
 let _mainWindow = null;
@@ -84,6 +85,8 @@ function registerDomainHandlers({ getMediaDir } = {}) {
   registerRemoteControlHandlers({ getMainWindow: () => _mainWindow, getSession: () => require('./app-handlers').ensureFreshSession() });
   // Agent Town: subagent profiles + runs, user ki apni keys par.
   registerSubagentHandlers({ getSubagentManager: () => _subagentManager });
+  // Neon backend: Postgres, Auth, AI Gateway, Functions, Realtime.
+  registerNeonHandlers();
   // Routines: schedule store + quiet hours. Getter, same reason as above.
   registerRoutineHandlers({
     getRoutineEngine: () => _routineEngine,

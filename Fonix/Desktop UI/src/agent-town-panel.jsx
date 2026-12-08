@@ -92,7 +92,7 @@ const RefreshIcon = (props) => (
   </svg>
 );
 
-export default function AgentTownPanel({ compact = false }) {
+export default function AgentTownPanel({ compact = false, tabs = null }) {
   const [data, setData] = useState(EMPTY);
   const [selected, setSelected] = useState(null);
   const [task, setTask] = useState("");
@@ -329,18 +329,20 @@ export default function AgentTownPanel({ compact = false }) {
     }
   }, [activeRun]);
 
-  const status = error ? "ERROR" : runningCount ? "WORKING" : ready ? "READY" : "BOOT";
+  const status = error ? "error" : runningCount ? "working" : ready ? "ready" : "boot";
+  const statusLabel = { error: "Error", working: "Working", ready: "Ready", boot: "Starting" }[status];
   const model = selectedProfile?.model || (profiles[0] && profiles[0].model) || "";
 
   return (
     <div className="agt-root">
       <div className="agt-head">
         <div className="agt-title">
-          <span className="agt-dot" data-state={status.toLowerCase()} />
-          AGENT TOWN
-          <span className="agt-state" data-state={status.toLowerCase()}>{status}</span>
+          <span className="agt-dot" data-state={status} />
+          <span className="agt-title-name">Agent Town</span>
+          <span className="agt-title-status" data-state={status}>{statusLabel}</span>
         </div>
-        <div className="agt-head-right">
+        {tabs}
+        <div className="agt-tools">
           <button type="button" className="agt-icon" title="Refresh agents" onClick={() => loadAgents()}>
             <RefreshIcon />
           </button>
@@ -353,7 +355,9 @@ export default function AgentTownPanel({ compact = false }) {
             >
               −
             </button>
-            <span>{Math.round(zoom * 100)}%</span>
+            <button type="button" className="agt-zoom-value" title="Reset zoom" onClick={() => setZoom(1)}>
+              {Math.round(zoom * 100)}%
+            </button>
             <button
               type="button"
               className="agt-icon"
@@ -366,18 +370,26 @@ export default function AgentTownPanel({ compact = false }) {
         </div>
       </div>
 
-      <div className="agt-stage-wrap">
-        <div
-          className="agt-stage"
-          ref={hostRef}
-          style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
-        />
-        {!profiles.length && (
-          <div className="agt-stage-empty">
-            <span>No agents yet</span>
-            <span className="agt-stage-empty-sub">Add agents in Settings → Agents</span>
-          </div>
-        )}
+      <div className="agt-body">
+        <div className="agt-stage-wrap">
+          <div
+            className="agt-stage"
+            ref={hostRef}
+            style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
+          />
+          {!profiles.length && (
+            <div className="agt-stage-empty">
+              <span className="agt-empty-title">The office is quiet</span>
+              <span className="agt-stage-empty-sub">Add an agent in Settings → Agents to see it work</span>
+            </div>
+          )}
+        </div>
+        <div className="agt-frame" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+          <i />
+        </div>
       </div>
 
       {selectedProfile && (

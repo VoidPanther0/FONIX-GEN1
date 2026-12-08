@@ -407,6 +407,16 @@ def build_llm(settings: Settings, channel: AppChannel | None = None, bridge: Too
             settings=GrokLLMService.Settings(model=brain.model, system_instruction=prompt),
         )
 
+    if brain.provider == "nvidia":
+        from pipecat.services.openai.llm import OpenAILLMService
+
+        # NVIDIA build.nvidia.com OpenAI-compatible hai: sirf base URL badalta hai.
+        return OpenAILLMService(
+            api_key=key,
+            base_url="https://integrate.api.nvidia.com/v1",
+            settings=OpenAILLMService.Settings(model=brain.model, system_instruction=prompt),
+        )
+
     from pipecat.services.groq.llm import GroqLLMService
 
     llm_settings = GroqLLMService.Settings(model=brain.model, system_instruction=prompt)

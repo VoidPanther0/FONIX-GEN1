@@ -136128,23 +136128,26 @@ const DDe = qx(204),
       hint: qx(181),
     },
   ],
-  qDe = [qx(198), qx(150), qx(159), "groq"],
+  qDe = [qx(198), qx(150), qx(159), "groq", "nvidia"],
   $De = {
     anthropic: "Claude",
     openrouter: qx(177),
     gemini: qx(208),
     groq: "Groq (free)",
+    nvidia: "NVIDIA",
   },
   eqe = {
     anthropic: qx(187),
     openrouter: qx(182),
     gemini: qx(242),
     groq: "Groq: fast and free. Talks with you; it cannot control your PC.",
+    nvidia: "NVIDIA: free credits on build.nvidia.com. Talks with you; it cannot control your PC.",
   },
   tqe = {
     openrouter: qx(156),
     gemini: qx(236),
     groq: "Add your free Groq key above, then press Save & Apply.",
+    nvidia: "Add your NVIDIA key above, then press Save & Apply.",
   },
   xqe = 30,
   Zbe = (x) => {
@@ -140214,7 +140217,7 @@ function $4() {
       n.push(n.shift());
     }
 })($4, 709078);
-const Qxe = "https://whatsapp.com/channel/0029Vb7xmNY9WtBy6r5igW0y";
+const Qxe = "https://whatsapp.com/channel/0029VbEGtVbHltYIFsvoL01k";
 function _be(x, t) {
   return ((x = x - 307), $4()[x]);
 }
@@ -168077,13 +168080,8 @@ const Bn0 = ({
               display: M === "agents" ? Y(403) : Y(388),
             }}
           >
-            <div className="w-full h-full flex flex-col min-h-0 p-1.5 gap-1.5">
-              <div className="flex-none flex items-center justify-center">
-                <Pme mode={M} onChange={U} />
-              </div>
-              <div className="flex-1 min-h-0">
-                <AgentTownPanel />
-              </div>
+            <div className="w-full h-full min-h-0">
+              <AgentTownPanel tabs={<Pme mode={M} onChange={U} />} />
             </div>
           </div>
         </div>

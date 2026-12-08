@@ -56,7 +56,7 @@ CHARACTERS_DIR = ROOT / "characters"
 AUDIO_IN_SAMPLE_RATE = 16000
 AUDIO_OUT_SAMPLE_RATE = 24000
 
-PROVIDERS = ("anthropic", "gemini", "groq", "openrouter", "grok")
+PROVIDERS = ("anthropic", "gemini", "groq", "openrouter", "grok", "nvidia")
 THINKING_LEVELS = ("low", "medium", "high")
 GENDER_NAMES = ("male", "female")
 MODES = ("cloud", "custom")
@@ -211,7 +211,7 @@ class ScreenLimits:
 
 @dataclass
 class Brain:
-    provider: str = "anthropic"  # anthropic | gemini | groq | openrouter | grok
+    provider: str = "anthropic"  # anthropic | gemini | groq | openrouter | grok | nvidia
     model: str = "claude-haiku-5-5"
     thinking: str = "low"  # low | medium | high
 
@@ -234,9 +234,11 @@ class Keys:
     grok: str = ""
     # OpenRouter dimagh (aur purana UI-TARS nishana) — duniya bhar ke models ek key par.
     openrouter: str = ""
+    # NVIDIA (build.nvidia.com) — OpenAI-compatible, free credits.
+    nvidia: str = ""
 
     def for_brain(self, provider: str) -> str:
-        return {"anthropic": self.anthropic, "gemini": self.gemini, "groq": self.groq, "openrouter": self.openrouter, "grok": self.grok}.get(provider, "")
+        return {"anthropic": self.anthropic, "gemini": self.gemini, "groq": self.groq, "openrouter": self.openrouter, "grok": self.grok, "nvidia": self.nvidia}.get(provider, "")
 
 
 def openrouter_claude(model: str) -> bool:
@@ -466,7 +468,7 @@ class Settings:
             "character": {"id": self.character.id, "name": self.character.name, "gender": self.character.gender},
             "voice": {"engine": "cloud" if self.is_cloud else self.voice_engine, "model": self.voice_model, "voice": self.voice_name},
             "ears": {"model": self.ears.clip_model if self.clip_ears else self.ears.model, "clip": self.clip_ears},
-            "keys": {name: bool(getattr(self.keys, name)) for name in ("gemini", "gemini_backup", "anthropic", "groq", "openrouter", "grok")},
+            "keys": {name: bool(getattr(self.keys, name)) for name in ("gemini", "gemini_backup", "anthropic", "groq", "openrouter", "grok", "nvidia")},
             "cloud": bool(self.cloud.url and self.cloud.token),
             "agent": {"on": self.uses_agent, "tools": len(self.agent.tools), "memory_chars": len(self.agent.memory), "memory_dir": bool(self.agent.memory_dir), "history": len(self.agent.history), "session": bool(self.agent.session)},
             "screen": {"on": self.uses_screen, "aim": self.screen_aim},

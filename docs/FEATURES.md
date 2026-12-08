@@ -11,6 +11,7 @@
 | `Fonix/main/ipc/facelock-handlers.js` | IPC for Face Lock: unlock the app by face or PIN. | Added in Fonix: Yes · UI (Settings → Profile → Face Lock, lock screen) · camera face print sent to main, which decides; only the main window may call it · [details](#sachin-main-ipc-facelock-handlers-js) |
 | `Fonix/main/ipc/file-memory-handlers.js` | IPC for the new folder-based memory (notes saved as files). | Added in Fonix: Yes · UI (Memory page) + voice assistants · both voices and the Memory page read/write through `file-memory:*` · [details](#sachin-main-ipc-file-memory-handlers-js) |
 | `Fonix/main/ipc/memory-handlers.js` | IPC for Memory Core: the assistant's long-term memory (remember, recall, forget, reminders). | Added in Fonix: Yes · UI (Memory page) + Automatic (background, during voice chats) · renderer sends conversation turns and queries over `memory:*` · [details](#sachin-main-ipc-memory-handlers-js) |
+| `Fonix/main/ipc/neon-handlers.js` | IPC bridge for the Neon backend (Postgres, Auth, AI Gateway, Functions, Realtime). | Added in Fonix: Yes · UI · `neon:status`, `neon:db-health`, `neon:auth-*`, `neon:ai-*`, `neon:function-call`, `neon:realtime-seal`; each returns `{ ok, data \| error }` · [details](#sachin-main-ipc-neon-handlers-js) |
 | `Fonix/main/ipc/onboarding-handlers.js` | IPC that gives the Onboarding screen real facts about this PC. | Added in Fonix: Yes · UI (Onboarding system scan screen) · `onboarding:machine-scan` reads CPU, RAM, OS, screen using Node `os` and Electron `screen` · [details](#sachin-main-ipc-onboarding-handlers-js) |
 | `Fonix/main/ipc/skills-handlers.js` | IPC for user-made Skills (list, save, delete, toggle, open folder). | Added in Fonix: Yes · UI (Skills page) · skills live as folders in Documents/Stonic Data/skills; both voices read them · [details](#sachin-main-ipc-skills-handlers-js) |
 | `Fonix/main/ipc/system-handlers.js` | IPC for PC control: run commands, files, clipboard, web search, processes, screenshots, notifications. | Added in Fonix: Yes · UI/voice tools (assistant actions)  · assistant tool calls reach these channels; guarded by `services/ipc-policy` · [details](#sachin-main-ipc-system-handlers-js) |
@@ -48,6 +49,7 @@
 | `Fonix/services/macos-updater.js` | Custom auto-updater for macOS (no Apple Developer ID). | Added in Fonix: No · Automatic (background) · reads latest-mac.yml, downloads the zip and checks SHA512, then installs itself. · [details](#sachin-services-macos-updater-js) |
 | `Fonix/services/media-browser.js` | Plays songs/videos in the user's own browser and sends play/pause/next commands. | Added in Fonix: Yes · Automatic (voice or chat `play_media` tool) · finds the video with media-finder, opens it in the default browser, and controls it using Windows media keys / SMTC. · [details](#sachin-services-media-browser-js) |
 | `Fonix/services/media-finder.js` | Searches YouTube for a song/video and builds links and "up next" lists. | Added in Fonix: Yes · Automatic (voice or chat `play_media` tool) · parses YouTube results page data (no API key), and turns YouTube/TikTok/Instagram/Vimeo links into official embeds. · [details](#sachin-services-media-finder-js) |
+| `Fonix/services/neon/` | One client per Neon service: Postgres (`pg` pool), Auth (JWKS + session), AI Gateway, Functions and Realtime. | Added in Fonix: Yes · Automatic (background) + UI via IPC · reads the `NEON_*` vars `neon deploy` writes to `.env`; pooled `DATABASE_URL` for app traffic, unpooled for migrations; `npm run neon:smoke` tests every service end to end. · [details](#sachin-services-neon-index-js) |
 | `Fonix/services/onboarding-answers.js` | Cleans onboarding Step 6 answers before they are saved as a lead. | Added in Fonix: No · Automatic (background) · checks id/length rules and drops junk so only clean `{q, question, a, answer}` items go out. · [details](#sachin-services-onboarding-answers-js) |
 | `Fonix/services/platform-utils.js` | One place for OS checks (Windows/macOS/Linux) and OS-specific helpers. | Added in Fonix: Yes · Automatic (background) · exports `isWindows`, `isMac` etc. so services do not scatter `process.platform` checks. · [details](#sachin-services-platform-utils-js) |
 | `Fonix/services/push-to-talk-gesture.js` | Works out press / hold / release / tap from Windows hotkey repeat signals. | Added in Fonix: Yes · Automatic (background; used by push-to-talk) · uses the timing of repeated WM_HOTKEY messages instead of a keyboard hook (avoids keylogger look). · [details](#sachin-services-push-to-talk-gesture-js) |
@@ -61,7 +63,7 @@
 | `Fonix/services/static-server.js` | Serves the built UI files from the local HTTP server and the media protocol. | Added in Fonix: Yes · Automatic (background) · static file handler plus a custom media scheme/protocol for bundled videos. · [details](#sachin-services-static-server-js) |
 | `Fonix/services/telemetry.js` | Sends an "app opened" event and small per-task run counts. | Added in Fonix: Partial · Automatic (background) · sends email, anonymous install id, version, OS and counts only (no content) to a server. · [details](#sachin-services-telemetry-js) |
 | `Fonix/services/visual-page-capture.js` | Takes a full-length PNG of the Visual Hub page. | Added in Fonix: Yes · UI (Visual Hub → Save) · re-mounts the page in a hidden window, measures full height, resizes with DevTools protocol, then captures. · [details](#sachin-services-visual-page-capture-js) |
-| `Fonix/services/voice-beta-manager.js` | Owns the "Fonix Voice (Beta)" engine: start/stop, config, providers, work/visual/world/soul tasks. | Added in Fonix: Yes · UI (Voice Beta / "New" voice, Beta Settings) · spawns the Python engine and bridges the UI; routes use Fonix Cloud gateway or the user's own keys. · [details](#sachin-services-voice-beta-manager-js) |
+| `Fonix/services/voice-beta-manager.js` | Owns the "Fonix Voice (Beta)" engine: start/stop, config, providers, work/visual/world/soul tasks. | Added in Fonix: Yes · UI (Voice Beta / "New" voice, Beta Settings) · spawns the Python engine and bridges the UI; routes use Fonix Cloud gateway or the user's own keys; Brain providers: Claude, OpenRouter, Gemini, Groq, xAI Grok and NVIDIA. · [details](#sachin-services-voice-beta-manager-js) |
 | `Fonix/services/voice-reminders.js` | Reads the reminders list so Settings can show it. | Added in Fonix: Yes · UI (Settings → reminders list) · reads `.claude/scheduled_tasks.json` in the home folder; read-only. · [details](#sachin-services-voice-reminders-js) |
 | `Fonix/services/voice-runtime.js` | Finds the Python and engine folder for Fonix Voice. | Added in Fonix: Yes · Automatic (background) · picks packaged resources/voice-runtime venv, or a dev venv, and the server.py path. · [details](#sachin-services-voice-runtime-js) |
 | `Fonix/services/wake-word.js` | Runs a background listener for the wake word ("Fonix" or character name). | Added in Fonix: Yes · UI (Settings wake-word toggle and name) + Automatic · starts resources/wake_word_bg.py and reads its JSON lines; sends `wake-word-detected` to the UI. · [details](#sachin-services-wake-word-js) |
@@ -116,7 +118,7 @@
 | `resources/stonic-voice/stonic_voice/life.py` | Shared sense of time for characters (first talk, last talk) written by code, not AI. | Added in Fonix: Yes · Automatic (background) · Used when building the character prompt · Reads/writes `.talks.json` in the memory folder. · [details](#resources-stonic-voice-stonic-voice-life-py) |
 | `resources/stonic-voice/stonic_voice/loudness_guard.py` | Stops the engine crashing if Windows Smart App Control blocks Pipecat's `loudness` DLL. | Added in Fonix: Yes · Automatic (background) · Automatic safety net at startup · Replaces the blocked module with a Python fallback for volume measuring. · [details](#resources-stonic-voice-stonic-voice-loudness-guard-py) |
 | `resources/stonic-voice/stonic_voice/pipeline.py` | Builds one whole voice session: mic -> speech-to-text -> turn detection -> brain -> text-to-speech -> speaker. | Added in Fonix: Yes · Automatic (background) · Core of the New voice screen · Pipecat pipeline over WebRTC; uses ears.py, turns.py, agent_service.py, tts_gemini.py. · [details](#resources-stonic-voice-stonic-voice-pipeline-py) |
-| `resources/stonic-voice/stonic_voice/providers.py` | Checks if an API key works and lists models for a provider. | Added in Fonix: Yes · Automatic (background) · Settings 'Check' button and model list · Uses the official anthropic, google-genai and openai libraries, imported lazily. · [details](#resources-stonic-voice-stonic-voice-providers-py) |
+| `resources/stonic-voice/stonic_voice/providers.py` | Checks if an API key works and lists models for a provider. | Added in Fonix: Yes · Automatic (background) · Settings 'Check' button and model list · Uses the official anthropic, google-genai and openai libraries, imported lazily; NVIDIA goes through its OpenAI-compatible endpoint. · [details](#resources-stonic-voice-stonic-voice-providers-py) |
 | `resources/stonic-voice/stonic_voice/safety.py` | Guard that looks at every PC action (PowerShell, file writes) before it runs: allow, redo or refuse. | Added in Fonix: Yes · Automatic (background) · Runs automatically before each tool call · Pattern checks on tool calls; mostly allows clear commands, blocks harmful ones such as wiping memory notes. · [details](#resources-stonic-voice-stonic-voice-safety-py) |
 | `resources/stonic-voice/stonic_voice/schedules.py` | Reminders and timed tasks using Claude Code's own CronCreate/CronList/CronDelete tools. | Added in Fonix: Yes · Automatic (background) · Used by 'remind me at...' requests; app side `voice-reminders.js` relates · Only wires the harness tools in; the harness clock injects the prompt at the time. · [details](#resources-stonic-voice-stonic-voice-schedules-py) |
 | `resources/stonic-voice/stonic_voice/screen.py` | Turns the screen hands into tools the brain can call (screenshot, click, type, scroll) with three aiming modes. | Added in Fonix: Yes · Automatic (background) · Used when the assistant controls the screen by voice · Aim modes: claude pixels, grid 0-1000 (Gemini), uitars (aim.py). Uses hands.py. · [details](#resources-stonic-voice-stonic-voice-screen-py) |
@@ -305,6 +307,12 @@
 - Backed by MemoryService and LlmRelay.
 - Never throws; if memory is off the renderer falls back to the old path.
 - Complete.
+
+<a id="sachin-main-ipc-neon-handlers-js"></a>
+### `Fonix/main/ipc/neon-handlers.js`
+- Channels: `neon:status`, `neon:db-health`, `neon:auth-config`, `neon:auth-session`, `neon:auth-verify`, `neon:ai-models`, `neon:ai-chat`, `neon:function-call`, `neon:realtime-seal`.
+- Uses `Fonix/services/neon`; every reply is `{ ok, data }` or `{ ok, error, status }`, so the renderer never receives a raw exception or a secret.
+- Registered in `main/ipc/index.js`; the channel names are also in the preload allowlist.
 
 <a id="sachin-main-ipc-onboarding-handlers-js"></a>
 ### `Fonix/main/ipc/onboarding-handlers.js`
@@ -559,6 +567,15 @@
 - Used by media-browser.js.
 - Scrapes `ytInitialData`, so it can break if YouTube changes its page.
 - Large file (~700 lines); looks complete.
+
+<a id="sachin-services-neon-index-js"></a>
+### `Fonix/services/neon/`
+- Exports `config`, `postgres`, `auth`, `ai`, `functions`, `realtime`, `status`, `selfTest`, `shutdown`.
+- `config.js` reads `DATABASE_URL(_UNPOOLED)`, `NEON_AUTH_BASE_URL`/`NEON_AUTH_JWKS_URL`, `NEON_AI_GATEWAY_BASE_URL`/`TOKEN`, `NEON_BRANCH_ID`/`NEON_FUNCTION_HOST_SUFFIX`, `NEON_REALTIME_URL`/`SECRET`; `status()` returns booleans only, never a secret.
+- `postgres.js` keeps one small `pg` pool for the Electron main process (`DATABASE_URL`, pooled); `auth.js` verifies Better Auth EdDSA JWTs with jose against the branch JWKS and can read a session; `ai.js` speaks the OpenAI-compatible `/v1` gateway; `functions.js` builds `https://<branch>-<slug><host suffix>`; `realtime.js` seals and streams live queries with `@neon/realtime` (ESM loaded via dynamic import).
+- Schema lives in `migrations/` and is applied to the direct URL with `npm run neon:migrate` (tracked in `_fonix_neon_migrations`).
+- Self-test: `npm run neon:smoke`, or start the app with `FONIX_NEON_SELF_TEST=exit` (results also written to `%TEMP%\fonix-neon-self-test.json`).
+- AI Gateway caveat: `/v1/models` works with the branch credential, but chat returns 403 until the organization has AI Gateway credits.
 
 <a id="sachin-services-onboarding-answers-js"></a>
 ### `Fonix/services/onboarding-answers.js`
@@ -994,8 +1011,8 @@
 ### `resources/stonic-voice/stonic_voice/providers.py`
 - Checks if an API key works and lists models for a provider.
 - Used by: Settings 'Check' button and model list.
-- Connects to: Uses the official anthropic, google-genai and openai libraries, imported lazily.
-- Status: Looks complete. Not changed for Fonix; copied from Stonic V2 (comments in Roman Urdu).
+- Connects to: Uses the official anthropic, google-genai and openai libraries, imported lazily. NVIDIA uses the OpenAI client with `https://integrate.api.nvidia.com/v1`.
+- Status: Looks complete. Copied from Stonic V2 (comments in Roman Urdu); NVIDIA provider added in Fonix.
 
 <a id="resources-stonic-voice-stonic-voice-safety-py"></a>
 ### `resources/stonic-voice/stonic_voice/safety.py`

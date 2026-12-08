@@ -92,7 +92,7 @@ const STDERR_TAIL_LINES = 40;
 const STDERR_REPORT_LINES = 20;
 const STDERR_REPORT_CHARS = 4000;
 
-const PROVIDERS = ['anthropic', 'gemini', 'groq', 'openrouter', 'grok'];
+const PROVIDERS = ['anthropic', 'gemini', 'groq', 'openrouter', 'grok', 'nvidia'];
 // 14 Oct 2026 (Usman): Custom API par dimagh SIRF Claude — Anthropic ki apni key
 // par, ya OpenRouter par (sirf Claude ke models). Dono Claude SDK chalate hain, kaam
 // bhi karte hain. Groq Settings se hata (engine us ke liye ab bhi tayyar hai).
@@ -101,7 +101,7 @@ const PROVIDERS = ['anthropic', 'gemini', 'groq', 'openrouter', 'grok'];
 // engine ka pul (stonic_voice/gemini_relay.py) Claude ki zubaan Google ki zubaan mein
 // badalta hai. Ek hi Gemini key par sab: awaaz + dimagh.
 // grok: xAI Grok — sirf baat-cheet (PC ka kaam nahi), apni xAI key par.
-const AVAILABLE_PROVIDERS = ['anthropic', 'openrouter', 'gemini', 'groq', 'grok'];
+const AVAILABLE_PROVIDERS = ['anthropic', 'openrouter', 'gemini', 'groq', 'grok', 'nvidia'];
 const THINKING = ['low', 'medium', 'high'];
 // Raasta: 'cloud' = Fonix Cloud, 'custom' = user ki apni keys.
 const MODES = ['cloud', 'custom'];
@@ -118,11 +118,12 @@ const DEFAULT_MODELS = {
   gemini: 'gemini-3.5-flash-lite',
   groq: 'openai/gpt-oss-120b',
   grok: 'grok-4',
+  nvidia: 'meta/llama-3.3-70b-instruct',
   // OpenRouter par wohi Claude Haiku (tez, sasta, aur PC par kaam bhi).
   openrouter: 'anthropic/claude-haiku-5.5',
 };
 // `openrouter` = OpenRouter dimagh ki key (Beta ki apni, warna app ki Settings wali).
-const KEY_NAMES = ['gemini', 'geminiBackup', 'anthropic', 'groq', 'openrouter', 'grok'];
+const KEY_NAMES = ['gemini', 'geminiBackup', 'anthropic', 'groq', 'openrouter', 'grok', 'nvidia'];
 // Screen control: 'off' = dimagh ko mouse / keyboard nahi milte; 'claude' =
 // Claude pixel khud batata hai; 'uitars' = Claude cheez batata hai aur UI-TARS
 // (OpenRouter key par) us ki jagah dhoondta hai.
@@ -341,7 +342,7 @@ class VoiceBetaManager {
    * @param {typeof fetch} [opts.fetchImpl]  test ke liye
    * @param {() => {ok: boolean, python: string|null, server: string|null, missing: string[]}} [opts.describeRuntime]
    */
-  constructor({ userDataDir, getAppGeminiKey, getAppOpenRouterKey, getAppGrokKey, getAppGroqKey, isAllowed, describeRuntime, getCloudState, getCloudAccess, fetchImpl, availableProviders, recordRun } = {}) {
+  constructor({ userDataDir, getAppGeminiKey, getAppOpenRouterKey, getAppGrokKey, getAppGroqKey, getAppNvidiaKey, isAllowed, describeRuntime, getCloudState, getCloudAccess, fetchImpl, availableProviders, recordRun } = {}) {
     this._available = availableProviders || AVAILABLE_PROVIDERS;
     // Kaam ka hisaab kahan jaye (test apna deta hai). telemetry pehli zaroorat par load.
     this._recordRun = recordRun || ((run) => require('./telemetry').recordRun(run));
@@ -352,6 +353,7 @@ class VoiceBetaManager {
     this._getAppOpenRouterKey = getAppOpenRouterKey || (() => null);
     this._getAppGrokKey = getAppGrokKey || (() => null);
     this._getAppGroqKey = getAppGroqKey || (() => null);
+    this._getAppNvidiaKey = getAppNvidiaKey || (() => null);
     this.isAllowed = isAllowed || (() => true);
     this._describeRuntime = describeRuntime || voiceRuntime.describeRuntime;
     this._getCloudState = getCloudState || (() => ({ signedIn: false, active: false }));
@@ -477,6 +479,13 @@ class VoiceBetaManager {
     return appKey || config.keys.groq || '';
   }
 
+  /** NVIDIA key (build.nvidia.com): app (AI Engine) wali, warna Beta ki. */
+  _nvidiaKey(config) {
+    let appKey = '';
+    try { appKey = cleanKey(this._getAppNvidiaKey()); } catch { appKey = ''; }
+    return appKey || config.keys.nvidia || '';
+  }
+
   /** Grok (xAI) key: app (AI Engine) wali, warna Beta ki. */
   _grokKey(config) {
     let appKey = '';
@@ -518,6 +527,7 @@ class VoiceBetaManager {
     if (provider === 'openrouter') return this._openRouterKey(config).key;
     if (provider === 'grok') return this._grokKey(config);
     if (provider === 'groq') return this._groqKey(config);
+    if (provider === 'nvidia') return this._nvidiaKey(config);
     return config.keys[provider] || '';
   }
 
@@ -582,6 +592,7 @@ class VoiceBetaManager {
         anthropic: { set: Boolean(config.keys.anthropic), hint: hint(config.keys.anthropic) },
         groq: { set: Boolean(this._groqKey(config)), hint: hint(this._groqKey(config)) },
         grok: { set: Boolean(this._grokKey(config)), hint: hint(this._grokKey(config)) },
+        nvidia: { set: Boolean(this._nvidiaKey(config)), hint: hint(this._nvidiaKey(config)) },
         openrouter: { set: Boolean(openrouter.key), hint: hint(openrouter.key), source: openrouter.source },
       },
       provider: this._provider(config),
@@ -738,6 +749,7 @@ class VoiceBetaManager {
         anthropic: provider === 'anthropic' ? config.keys.anthropic : '',
         groq: provider === 'groq' ? this._groqKey(config) : '',
         grok: provider === 'grok' ? this._grokKey(config) : '',
+        nvidia: provider === 'nvidia' ? this._nvidiaKey(config) : '',
         openrouter: provider === 'openrouter' ? this._openRouterKey(config).key : '',
       },
       brain: { provider, model: config.models[provider], thinking: config.thinking },

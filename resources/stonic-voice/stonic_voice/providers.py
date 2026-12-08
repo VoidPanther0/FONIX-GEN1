@@ -29,6 +29,7 @@ TIMEOUT_SECS = 15.0
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROK_BASE_URL = "https://api.x.ai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 # List ke upar aane wale models, aur un ke saath ek lafz ki wazahat.
 _NOTES: dict[str, dict[str, str]] = {
@@ -51,6 +52,10 @@ _NOTES: dict[str, dict[str, str]] = {
         "grok-4": "Recommended",
         "grok-4-fast": "Fast",
     },
+    "nvidia": {
+        "meta/llama-3.3-70b-instruct": "Recommended",
+        "nvidia/llama-3.1-nemotron-70b-instruct": "Fast",
+    },
     # OpenRouter par sirf Claude (OpenRouter ke naam, 14 Oct 2026 ki list se).
     "openrouter": {
         "anthropic/claude-haiku-5.5": "Recommended",
@@ -65,6 +70,8 @@ _NOTES: dict[str, dict[str, str]] = {
 _GEMINI_BRAIN = re.compile(r"gemini-(\d+(\.\d+)?-)?(flash|pro)(-lite)?(-latest|-preview(-[\d-]+)?)?")
 # Groq par wo cheezein jo chat model nahi (sunna, bolna, pehra, agent systems).
 _GROQ_NOT_A_BRAIN = ("whisper", "tts", "guard", "playai", "orpheus", "compound", "embed", "safeguard")
+# NVIDIA par bhi kuch models awaaz/tasveer/embedding ke hain, dimagh nahi.
+_NVIDIA_NOT_A_BRAIN = ("embed", "rerank", "retriev", "tts", "riva", "parakeet", "canary", "guard", "safety")
 
 
 def _ordered(provider: str, models: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -218,6 +225,31 @@ async def _openrouter_models(key: str) -> dict[str, Any]:
     return {"ok": True, "models": _ordered("openrouter", models)}
 
 
+async def _nvidia_models(key: str) -> dict[str, Any]:
+    """NVIDIA build.nvidia.com: OpenAI-compatible model list on the user's key."""
+    import openai
+
+    client = openai.AsyncOpenAI(api_key=key, base_url=NVIDIA_BASE_URL, max_retries=0, timeout=TIMEOUT_SECS)
+    try:
+        page = await client.models.list()
+        models = [
+            {"id": model.id, "label": model.id}
+            for model in sorted(page.data, key=lambda item: item.id)
+            if not any(tag in model.id.lower() for tag in _NVIDIA_NOT_A_BRAIN)
+        ]
+    except (openai.AuthenticationError, openai.PermissionDeniedError) as error:
+        return _refused("nvidia", "key_invalid", error)
+    except openai.RateLimitError as error:
+        return _refused("nvidia", "rate_limit", error)
+    except openai.APIConnectionError as error:
+        return _refused("nvidia", "network", error)
+    except openai.APIStatusError as error:
+        return _refused("nvidia", "failed", error)
+    finally:
+        await client.close()
+    return {"ok": True, "models": _ordered("nvidia", models)}
+
+
 async def list_models(provider: str, key: str) -> dict[str, Any]:
     """{ok: True, models: [{id, label, note}]} ya {ok: False, code, message}."""
     if not key:
@@ -232,4 +264,6 @@ async def list_models(provider: str, key: str) -> dict[str, Any]:
         return await _openrouter_models(key)
     if provider == "grok":
         return await _grok_models(key)
+    if provider == "nvidia":
+        return await _nvidia_models(key)
     return {"ok": False, "code": "bad_provider", "message": provider}

@@ -54,6 +54,7 @@ const keyStore = require('./services/key-store');
 const { supabaseUrl, supabaseAnonKey } = require('./services/cloud-config');
 const telemetry = require('./services/telemetry');
 const voiceRuntime = require('./services/voice-runtime');
+const neon = require('./services/neon');
 const { createPaths } = require('./main/shared/paths');
 
 // Renderer build and its media live outside each other (same layout as the
@@ -271,6 +272,7 @@ function createManagers() {
     getAppOpenRouterKey: () => readKeyValue(paths.getOpenRouterKeyPath(), ['apiKey', 'key']),
     getAppGrokKey: () => readKeyValue(paths.getGrokKeyPath(), ['apiKey', 'key']),
     getAppGroqKey: () => readKeyValue(paths.getGroqKeyPath(), ['apiKey', 'key']),
+    getAppNvidiaKey: () => readKeyValue(paths.getNvidiaKeyPath(), ['apiKey', 'key']),
     // Access gate: signed-in account. Cloud billing is not part of this local
     // build, is liye signed-in user apni keys (BYOK) par chalta hai.
     isAllowed: hasStoredSession,
@@ -741,6 +743,32 @@ app.whenReady().then(async () => {
     console.error('[Main] Failed to register domain handlers:', error);
   }
 
+  // Neon backend (Postgres, Auth, AI Gateway, Functions, Realtime). Missing
+  // vars simply leave a service off; the app keeps working with its old cloud.
+  try {
+    console.log('[Main] Neon services:', JSON.stringify(neon.status()));
+    const selfTestMode = String(process.env.FONIX_NEON_SELF_TEST || '').trim();
+    if (selfTestMode) {
+      neon.selfTest({ log: console.log }).then(async (results) => {
+        const failed = Object.entries(results).filter(([, result]) => !result.ok).map(([name]) => name);
+        const summary = `[Main] Neon self-test done: ${failed.length ? `failed: ${failed.join(', ')}` : 'all ok'}`;
+        console.log(summary);
+        try {
+          fs.writeFileSync(
+            path.join(os.tmpdir(), 'fonix-neon-self-test.json'),
+            JSON.stringify({ at: new Date().toISOString(), inApp: true, failed, results }, null, 2)
+          );
+        } catch { /* report only */ }
+        if (selfTestMode === 'exit') {
+          await neon.shutdown();
+          app.exit(failed.length ? 1 : 0);
+        }
+      }).catch((error) => console.warn('[Main] Neon self-test crashed:', error && error.message));
+    }
+  } catch (error) {
+    console.warn('[Main] Neon init failed:', error && error.message);
+  }
+
   // Voice engine ko user ki skills (Settings → Skills) bhi do — wohi library
   // jo skills IPC handlers parhte hain.
   if (managers) {
@@ -936,6 +964,7 @@ app.on('before-quit', (event) => {
   try { gesture?.shutdown(); } catch { /* already stopped */ }
   try { wakeWord?.shutdown(); } catch { /* already stopped */ }
   try { require('./services/remote-control').stopRemoteControl(); } catch { /* already stopped */ }
+  try { neon.shutdown().catch(() => {}); } catch { /* already stopped */ }
   if (managers) {
     try { managers.overlay?.destroy?.(); } catch { /* already stopped */ }
     try { managers.routineEngine?.shutdown?.(); } catch { /* already stopped */ }
