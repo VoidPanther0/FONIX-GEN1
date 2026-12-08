@@ -1,4 +1,4 @@
-// Endpoints the desktop app calls (besides Supabase itself):
+// Endpoints the desktop app calls (besides Neon Auth itself):
 //
 //   POST /api/telemetry/app-open     { events: [...] }  -> { success, done: [ids] }
 //   POST /api/telemetry/runs         { runs:   [...] }  -> { success, done: [ids] }
@@ -7,16 +7,16 @@
 //   GET  /api/config/public          payment config + update switches + server time
 //   GET  /api/time                   server clock (the app also reads the Date header)
 //   GET  /api/health
-//   GET  /api/me/entitlement         Authorization: Bearer <Supabase access token>
+//   GET  /api/me/entitlement         Authorization: Bearer <device token>
 //
 // Telemetry/feedback payloads are validated + allow-listed here, then written
-// through SECURITY DEFINER functions (see the telemetry migration). Nothing the
+// by SQL functions (see neon/migrations/0001_fonix_schema.sql). Nothing the
 // app is documented NEVER to send (prompts, audio, screens, paths, tool args)
 // has a field to land in.
 
-import { clientIp, fail, json, PUBLIC_CORS, rateLimited, readJson, type Env } from '../lib/http';
+import { clientIp, fail, isSameSiteRequest, json, PUBLIC_CORS, rateLimited, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession } from '../lib/session';
-import { rest } from '../lib/supabase';
+import { one, sql } from '../lib/neon';
 import { publicShape, scrub } from '../lib/plan-config';
 import { licenseStatus } from './license';
 
@@ -81,7 +81,7 @@ function cleanStep(e: Obj): Obj | null {
   });
 }
 
-async function ingest(req: Request, env: Env, key: 'events' | 'runs' | 'steps', rpc: string, clean: (e: Obj) => Obj | null): Promise<Response> {
+async function ingest(req: Request, env: Env, key: 'events' | 'runs' | 'steps', fn: string, clean: (e: Obj) => Obj | null): Promise<Response> {
   if (rateLimited(`ingest:${clientIp(req)}`, 120, 60_000)) return fail(429, 'rate_limited', undefined, PUBLIC_CORS);
   const body = await readJson<Obj>(req, MAX_BODY);
   const list = body && Array.isArray(body[key]) ? (body[key] as unknown[]) : null;
@@ -94,12 +94,15 @@ async function ingest(req: Request, env: Env, key: 'events' | 'runs' | 'steps', 
     .map((e) => (e as Obj).id as string);
   if (!cleaned.length) return json({ success: true, done: rejected }, 200, PUBLIC_CORS);
 
-  const r = await rest<string[]>(env, `rpc/${rpc}`, { method: 'POST', body: { p: cleaned } });
-  if (!r.ok || !Array.isArray(r.data)) {
-    // e.g. migration not applied yet: a 503 makes the app keep the events and retry later.
+  try {
+    const row = await one<{ done: string[] }>(env, `select public.${fn}($1::jsonb) as done`, [JSON.stringify(cleaned)]);
+    const done = Array.isArray(row?.done) ? row!.done : [];
+    return json({ success: true, done: [...done, ...rejected] }, 200, PUBLIC_CORS);
+  } catch (e) {
+    console.error('ingest failed', fn, (e as Error)?.message);
+    // A 503 makes the app keep the events and retry later.
     return json({ success: false, error: 'ingest_unavailable', done: [] }, 503, PUBLIC_CORS);
   }
-  return json({ success: true, done: [...r.data, ...rejected] }, 200, PUBLIC_CORS);
 }
 
 async function feedback(req: Request, env: Env): Promise<Response> {
@@ -116,8 +119,12 @@ async function feedback(req: Request, env: Env): Promise<Response> {
     appVersion: str(nested.appVersion ?? nested.app_version, 32),
     os: str(nested.os, 64),
   });
-  const r = await rest(env, 'rpc/submit_feedback', { method: 'POST', body: { p: row } });
-  if (!r.ok) return json({ success: false, error: 'feedback_unavailable' }, 503, PUBLIC_CORS);
+  try {
+    await sql(env, 'select public.fonix_submit_feedback($1::jsonb)', [JSON.stringify(row)]);
+  } catch (e) {
+    console.error('feedback failed', (e as Error)?.message);
+    return json({ success: false, error: 'feedback_unavailable' }, 503, PUBLIC_CORS);
+  }
   return json({ success: true, stored: true }, 200, PUBLIC_CORS);
 }
 
@@ -157,25 +164,29 @@ function buildPlans(stored: Obj): Obj[] {
   }).map((p) => prune(p));
 }
 
+interface Settings { exe_updates_enabled: boolean; dynamic_updates_enabled: boolean; message: string | null }
+
+async function loadSettings(env: Env): Promise<Settings | null> {
+  try {
+    return await one<Settings>(env, 'select exe_updates_enabled, dynamic_updates_enabled, message from public.update_settings where id = 1');
+  } catch {
+    return null;
+  }
+}
+
 async function publicConfig(env: Env): Promise<Response> {
   const [cfg, settings] = await Promise.all([
-    rest<Array<{ payload: Obj }>>(env, 'payment_config?select=payload&id=eq.default&limit=1'),
-    rest<Obj[]>(env, 'update_settings?select=exe_updates_enabled,dynamic_updates_enabled,message&id=eq.1&limit=1'),
+    one<{ payload: Obj }>(env, "select payload from public.payment_config where id = 'default'"),
+    loadSettings(env),
   ]);
-  const stored = cfg.ok && Array.isArray(cfg.data) ? cfg.data[0]?.payload ?? {} : {};
+  const stored = isObj(cfg?.payload) ? cfg!.payload : {};
   // Legacy keys the app already reads stay (minus anything secret-looking); plan/payments/supportEmail are rebuilt from a whitelist.
-  const storedObj = isObj(stored) ? stored : {};
-  const config: Obj = { ...(scrub(storedObj) as Obj), ...publicShape(storedObj), plans: buildPlans(storedObj) };
-  const sw = settings.ok && Array.isArray(settings.data) ? settings.data[0] ?? null : null;
+  const config: Obj = { ...(scrub(stored) as Obj), ...publicShape(stored), plans: buildPlans(stored) };
   const supportEmail = typeof config.supportEmail === 'string' && config.supportEmail ? config.supportEmail : DEFAULT_SUPPORT_EMAIL;
   config.supportEmail = supportEmail;
   config.support_email = supportEmail;
   if (isObj(config.support)) config.support = { ...config.support, email: supportEmail };
-  // Public client config for the phone remote page. The Supabase publishable key is
-  // meant to be public (it ships in the desktop app too); RLS protects the data.
-  config.supabaseUrl = env.SUPABASE_URL;
-  config.supabaseKey = env.SUPABASE_PUBLISHABLE_KEY;
-  return json({ success: true, ok: true, config, ...config, updates: sw, serverTime: new Date().toISOString() }, 200, {
+  return json({ success: true, ok: true, config, ...config, updates: settings, serverTime: new Date().toISOString() }, 200, {
     ...PUBLIC_CORS, 'cache-control': 'public, max-age=60, s-maxage=60',
   });
 }
@@ -184,11 +195,9 @@ async function publicConfig(env: Env): Promise<Response> {
 async function entitlement(req: Request, env: Env, url: URL): Promise<Response> {
   const s = (await getBearerSession(req, env)) ?? (await getSession(req, env, url));
   if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
-  const r = await rest<Array<{ plan: string | null; status: string | null; period_end: string | null }>>(
-    env, `entitlements?user_id=eq.${encodeURIComponent(s.user.id)}&select=plan,status,period_end&limit=1`, { token: s.token },
+  const ent = await one<{ plan: string | null; status: string | null; period_end: string | null }>(
+    env, 'select plan, status, period_end from public.entitlements where user_id = $1 limit 1', [s.user.id],
   );
-  if (!r.ok) return fail(502, 'entitlement_unavailable', 'Could not read your plan.');
-  const ent = Array.isArray(r.data) ? r.data[0] ?? null : null;
   const plan = ent?.plan ?? null;
   const status = ent?.status ?? 'none';
   const periodEnd = ent?.period_end ?? null;
@@ -198,7 +207,7 @@ async function entitlement(req: Request, env: Env, url: URL): Promise<Response> 
   const deviceId = url.searchParams.get('deviceId');
   if (deviceId) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/.test(deviceId)) return fail(400, 'bad_request', 'deviceId is not valid.');
-    const lic = await licenseStatus(env, s.token, deviceId);
+    const lic = await licenseStatus(env, s.user.id, deviceId);
     if (!lic) return json({ success: true, ok: true, approved: false, plan, status, periodEnd, email: s.user.email || '', license: { error: 'license_unavailable' } });
     if (lic.available) {
       const licensed = lic.active && !lic.expired && lic.deviceMatch;
@@ -215,17 +224,127 @@ async function entitlement(req: Request, env: Env, url: URL): Promise<Response> 
   return json({ success: true, ok: true, approved, plan, status, periodEnd, email: s.user.email || '' });
 }
 
+// ------------------------------------------------------- signed-in desktop data
+// Small authenticated endpoints the Electron main process uses instead of
+// talking to the database directly. Cookie sessions need a same-site Origin
+// for writes; Bearer device tokens cannot be CSRF'd.
+
+async function authenticated(req: Request, env: Env, url: URL) {
+  const bearer = await getBearerSession(req, env);
+  if (bearer) return { s: bearer, viaCookie: false };
+  const cookie = await getSession(req, env, url);
+  return cookie ? { s: cookie, viaCookie: true } : null;
+}
+
+async function meData(req: Request, env: Env, url: URL): Promise<Response | null> {
+  const p = url.pathname;
+  if (p === '/api/me/profile' && (req.method === 'GET' || req.method === 'PATCH')) {
+    const a = await authenticated(req, env, url);
+    if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
+    if (req.method === 'PATCH' && a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    if (req.method === 'GET') {
+      const row = await one(env, 'select id, email, display_name, avatar_url, data, created_at, last_sign_in_at from public.profiles where id = $1', [a.s.user.id]);
+      return json({ ok: true, profile: row });
+    }
+    const b = await readJson<Obj>(req, 64 * 1024);
+    if (!b) return fail(400, 'bad_request', 'Invalid body.');
+    const row = await one(
+      env,
+      `update public.profiles set
+         display_name = coalesce($2, display_name),
+         avatar_url   = coalesce($3, avatar_url),
+         data         = coalesce($4::jsonb, data)
+       where id = $1 returning id, email, display_name, avatar_url, data`,
+      [a.s.user.id,
+        typeof b.display_name === 'string' ? b.display_name.slice(0, 200) : null,
+        typeof b.avatar_url === 'string' && /^https:\/\//.test(b.avatar_url) ? b.avatar_url.slice(0, 500) : null,
+        isObj(b.data) ? JSON.stringify(b.data) : null],
+    );
+    return json({ ok: true, profile: row });
+  }
+
+  if (p === '/api/me/app-data' && req.method === 'POST') {
+    const a = await authenticated(req, env, url);
+    if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
+    if (a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    const b = await readJson<Obj>(req, 256 * 1024);
+    if (!b) return fail(400, 'bad_request', 'Invalid body.');
+    const kind = typeof b.kind === 'string' ? b.kind.slice(0, 40) : '';
+    const id = typeof b.id === 'string' ? b.id.slice(0, 80) : '';
+    if (!kind || !id) return fail(400, 'bad_request', 'kind and id are required.');
+    await sql(
+      env,
+      `insert into public.app_data (user_id, kind, id, payload, updated_at) values ($1, $2, $3, $4::jsonb, now())
+       on conflict (user_id, kind, id) do update set payload = excluded.payload, updated_at = now()`,
+      [a.s.user.id, kind, id, JSON.stringify(b.payload ?? null)],
+    );
+    return json({ ok: true });
+  }
+
+  if (p === '/api/me/character' && req.method === 'POST') {
+    const a = await authenticated(req, env, url);
+    if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
+    if (a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    const b = await readJson<Obj>(req, 4096);
+    const character = typeof b?.character === 'string' && /^(female|male)_[a-z_]{1,30}$/.test(b.character) ? b.character : '';
+    if (!character) return fail(400, 'bad_request', 'character is required.');
+    await sql(
+      env,
+      `insert into public.user_characters (user_id, email, character, picked, updated_at) values ($1, $2, $3, $4, now())
+       on conflict (user_id) do update set email = excluded.email, character = excluded.character, picked = excluded.picked, updated_at = now()`,
+      [a.s.user.id, a.s.user.email, character, b?.picked === true],
+    );
+    return json({ ok: true });
+  }
+
+  if (p === '/api/me/onboarding' && req.method === 'POST') {
+    const a = await authenticated(req, env, url);
+    if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
+    if (a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    const b = await readJson<Obj>(req, 64 * 1024);
+    if (!b) return fail(400, 'bad_request', 'Invalid body.');
+    await sql(
+      env,
+      `insert into public.onboarding (user_id, step, progress, completed, updated_at) values ($1, $2, $3::jsonb, $4, now())
+       on conflict (user_id) do update set step = excluded.step, progress = excluded.progress, completed = excluded.completed, updated_at = now()`,
+      [a.s.user.id, typeof b.step === 'string' ? b.step.slice(0, 40) : null, JSON.stringify(b.progress ?? null), b.completed === true],
+    );
+    return json({ ok: true });
+  }
+
+  if (p === '/api/leads' && req.method === 'POST') {
+    if (rateLimited(`leads:${clientIp(req)}`, 20, 60_000)) return fail(429, 'rate_limited');
+    const a = await authenticated(req, env, url);
+    if (a?.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    const b = await readJson<Obj>(req, 16 * 1024);
+    if (!b) return fail(400, 'bad_request', 'Invalid body.');
+    await sql(
+      env,
+      'insert into public.leads (user_id, email, source, payload) values ($1, $2, $3, $4::jsonb)',
+      [a?.s.user.id ?? null,
+        typeof b.email === 'string' ? b.email.slice(0, 320) : null,
+        typeof b.source === 'string' ? b.source.slice(0, 40) : null,
+        JSON.stringify(isObj(b.payload) ? b.payload : {})],
+    );
+    return json({ ok: true });
+  }
+  return null;
+}
+
+
 export async function handleApp(req: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
   if (p === '/api/health') return json({ ok: true, service: 'fonix-web', time: new Date().toISOString() }, 200, PUBLIC_CORS);
   if (p === '/api/time') return json({ ok: true, now: Date.now(), iso: new Date().toISOString() }, 200, PUBLIC_CORS);
   if (p === '/api/config/public' && req.method === 'GET') return publicConfig(env);
   if (p === '/api/me/entitlement' && req.method === 'GET') return entitlement(req, env, url);
+  const me = await meData(req, env, url);
+  if (me) return me;
 
   if (req.method !== 'POST') return null;
-  if (p === '/api/telemetry/app-open') return ingest(req, env, 'events', 'ingest_app_events', cleanOpen);
-  if (p === '/api/telemetry/runs') return ingest(req, env, 'runs', 'ingest_run_events', cleanRun);
-  if (p === '/api/telemetry/onboarding') return ingest(req, env, 'steps', 'ingest_onboarding_steps', cleanStep);
+  if (p === '/api/telemetry/app-open') return ingest(req, env, 'events', 'fonix_ingest_app_events', cleanOpen);
+  if (p === '/api/telemetry/runs') return ingest(req, env, 'runs', 'fonix_ingest_run_events', cleanRun);
+  if (p === '/api/telemetry/onboarding') return ingest(req, env, 'steps', 'fonix_ingest_onboarding', cleanStep);
   if (p === '/api/feedback') return feedback(req, env);
   return null;
 }

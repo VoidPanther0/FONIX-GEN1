@@ -275,6 +275,19 @@ function smokeTest() {
     check(`${d} compiles`, r.status === 0);
   }
 
+  // Existing unit suites: these files were in the repo but `npm test` never ran them.
+  for (const testFile of ['Fonix/services/routines.test.js', 'Fonix/services/subagents.test.js', 'Fonix/services/ipc-policy.test.js']) {
+    const r = sh(process.execPath, [testFile]);
+    check(`unit ${testFile}`, r.status === 0, r.status === 0 ? '' : String(r.stderr || '').split('\n').filter((l) => /fail/i.test(l)).slice(0, 3).join(' '));
+  }
+  const voiceVenv = py('voice-runtime/venv');
+  if (fs.existsSync(voiceVenv)) {
+    const r = sh(voiceVenv, ['-m', 'unittest', 'discover', '-s', path.join(res, 'stonic-voice', 'tests'), '-p', 'test_desktop.py']);
+    check('stonic-voice unit tests', r.status === 0);
+  } else {
+    console.log('SKIP  stonic-voice unit tests (voice-runtime venv not built)');
+  }
+
   // Bundled Tesseract
   const tess = path.join(res, 'computer-runtime', 'tesseract', 'tesseract.exe');
   if (fs.existsSync(tess)) check('bundled tesseract runs', sh(tess, ['--version']).status === 0);

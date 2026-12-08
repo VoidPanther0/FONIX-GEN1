@@ -7,13 +7,13 @@
 //   GET /staged/latest.json                (404 on purpose: no staged feed; see docs)
 //   GET /dl/dynamic/<bundle path>          (patch bundle download, proxied from Storage)
 //
-// Data lives in Supabase (tables `releases`, `dynamic_updates`, `update_settings`)
-// and is read with the publishable key through public RLS policies.
+// Data lives in Neon (tables `releases`, `dynamic_updates`, `update_settings`,
+// `bundle_files`) and is read over the Worker's Postgres connection.
 
-import { fail, json, PUBLIC_CORS, type Env } from '../lib/http';
+import { b64decode, fail, json, PUBLIC_CORS, type Env } from '../lib/http';
 import { cmpVersion, inRange, inRollout, isNewer, isVersion } from '../lib/semver';
 import { publicKeyB64, signPayload } from '../lib/sign';
-import { rest } from '../lib/supabase';
+import { one, sql } from '../lib/neon';
 
 const PLATFORMS = ['win32', 'darwin', 'linux'];
 const CHANNELS = ['stable', 'beta'];
@@ -39,8 +39,7 @@ interface Settings { exe_updates_enabled: boolean; dynamic_updates_enabled: bool
 const feedHeaders = { ...PUBLIC_CORS, 'cache-control': 'public, max-age=30, s-maxage=30' };
 
 async function loadSettings(env: Env): Promise<Settings> {
-  const r = await rest<Settings[]>(env, 'update_settings?select=exe_updates_enabled,dynamic_updates_enabled,message&id=eq.1&limit=1');
-  const row = r.ok && Array.isArray(r.data) ? r.data[0] : null;
+  const row = await one<Settings>(env, 'select exe_updates_enabled, dynamic_updates_enabled, message from public.update_settings where id = 1');
   return row ?? { exe_updates_enabled: true, dynamic_updates_enabled: true, message: null };
 }
 
@@ -85,13 +84,12 @@ async function exeFeed(env: Env, url: URL): Promise<Response> {
     return json({ ...base, updateAvailable: false, disabled: true, message: settings.message, signed: null }, 200, feedHeaders);
   }
 
-  const channels = p.channel === 'beta' ? '(stable,beta)' : '(stable)';
-  const r = await rest<ReleaseRow[]>(
+  const channels = p.channel === 'beta' ? ['stable', 'beta'] : ['stable'];
+  let rows = await sql<ReleaseRow>(
     env,
-    `releases?published=eq.true&platform=eq.${p.platform}&channel=in.${channels}&select=*&limit=200`,
+    'select * from public.releases where published = true and platform = $1 and channel = any($2::text[]) limit 200',
+    [p.platform, channels],
   );
-
-  let rows = r.ok && Array.isArray(r.data) ? r.data : [];
   rows = rows.sort((a, b) => cmpVersion(b.version, a.version));
 
   let latest: ReleaseRow | null = null;
@@ -101,8 +99,7 @@ async function exeFeed(env: Env, url: URL): Promise<Response> {
 
   // Legacy fallback (no releases table / no rows): what the app has always read.
   if (!latest) {
-    const legacy = await rest<Array<{ payload: Record<string, unknown> }>>(env, 'payment_config?select=payload&id=eq.default&limit=1');
-    const pl = legacy.ok && Array.isArray(legacy.data) ? legacy.data[0]?.payload : null;
+    const pl = (await one<{ payload: Record<string, unknown> }>(env, "select payload from public.payment_config where id = 'default'"))?.payload;
     const v = String(pl?.latest_version || pl?.app_version || '').trim();
     if (pl && isVersion(v)) {
       const releaseUrl = String(pl.release_url || '');
@@ -148,7 +145,7 @@ async function exeFeed(env: Env, url: URL): Promise<Response> {
     minSupportedVersion: minSupported,
     belowMinSupported: belowMin,
     release,
-    // Same keys the app already reads from Supabase payment_config (backwards compatible).
+    // Same keys the app already reads from the old payment_config (backwards compatible).
     latest_version: latest.version,
     app_version: latest.version,
     release_url: latest.release_page_url || latest.download_url,
@@ -176,11 +173,11 @@ async function dynamicFeed(env: Env, url: URL): Promise<Response> {
     return json({ ...base, update: false, killAll: true, revoked: [], patch: null, message: settings.message, signed }, 200, feedHeaders);
   }
 
-  const channels = p.channel === 'beta' ? '(stable,beta)' : '(stable)';
-  const r = await rest<DynamicRow[]>(
-    env, `dynamic_updates?published_at=not.is.null&channel=in.${channels}&select=*&limit=200`,
+  const channels = p.channel === 'beta' ? ['stable', 'beta'] : ['stable'];
+  const all = await sql<DynamicRow>(
+    env, 'select * from public.dynamic_updates where published_at is not null and channel = any($1::text[]) limit 200', [channels],
   );
-  const rows = (r.ok && Array.isArray(r.data) ? r.data : []).filter((x) => inRange(p.version, x.target_min_app, x.target_max_app));
+  const rows = all.filter((x) => inRange(p.version, x.target_min_app, x.target_max_app));
 
   const revoked = rows.filter((x) => x.kill_switch).map((x) => x.version).sort(cmpVersion);
   const candidates = rows
@@ -222,10 +219,10 @@ async function pubkey(env: Env): Promise<Response> {
 }
 
 async function releaseList(env: Env): Promise<Response> {
-  const r = await rest<ReleaseRow[]>(
-    env, 'releases?published=eq.true&select=version,platform,channel,notes,download_url,release_page_url,file_name,size_bytes,sha256,mandatory,published_at&limit=200',
-  );
-  const rows = (r.ok && Array.isArray(r.data) ? r.data : []).sort((a, b) => cmpVersion(b.version, a.version));
+  const rows = (await sql<ReleaseRow>(
+    env,
+    'select version, platform, channel, notes, download_url, release_page_url, file_name, size_bytes, sha256, mandatory, published_at from public.releases where published = true limit 200',
+  )).sort((a, b) => cmpVersion(b.version, a.version));
   return json({ ok: true, releases: rows }, 200, { ...PUBLIC_CORS, 'cache-control': 'public, max-age=60, s-maxage=60' });
 }
 
@@ -235,18 +232,36 @@ async function downloadDynamic(env: Env, url: URL): Promise<Response> {
   let path = '';
   try { path = decodeURIComponent(url.pathname.slice('/dl/dynamic/'.length)); } catch { /* invalid */ }
   if (!BUNDLE_PATH_RE.test(path) || path.includes('..') || path.includes('//')) return fail(404, 'not_found');
-  const upstream = await fetch(`${env.SUPABASE_URL}/storage/v1/object/public/app-updates/${path.split('/').map(encodeURIComponent).join('/')}`);
-  if (!upstream.ok || !upstream.body) return fail(404, 'not_found');
+  const row = await one<{ data_b64: string | null; content_type: string | null; bundle_url: string | null }>(
+    env,
+    `select b.data_b64, b.content_type, d.bundle_url
+       from public.dynamic_updates d
+       left join public.bundle_files b on b.path = d.bundle_path
+      where d.bundle_path = $1 and d.published_at is not null
+      limit 1`,
+    [path],
+  );
+  if (!row) return fail(404, 'not_found');
   const headers = new Headers({
-    'content-type': 'application/octet-stream',
+    'content-type': row.content_type || 'application/octet-stream',
     'content-disposition': `attachment; filename="${path.split('/').pop()}"`,
     'cache-control': 'public, max-age=3600',
     'x-content-type-options': 'nosniff',
     ...PUBLIC_CORS,
   });
-  const len = upstream.headers.get('content-length');
-  if (len) headers.set('content-length', len);
-  return new Response(upstream.body, { status: 200, headers });
+  if (row.data_b64) {
+    const bytes = b64decode(row.data_b64);
+    headers.set('content-length', String(bytes.byteLength));
+    return new Response(bytes, { status: 200, headers });
+  }
+  if (row.bundle_url) {
+    const upstream = await fetch(row.bundle_url);
+    if (!upstream.ok || !upstream.body) return fail(404, 'not_found');
+    const len = upstream.headers.get('content-length');
+    if (len) headers.set('content-length', len);
+    return new Response(upstream.body, { status: 200, headers });
+  }
+  return fail(404, 'not_found');
 }
 
 const EXE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
@@ -285,7 +300,7 @@ export async function handleUpdate(req: Request, env: Env, url: URL): Promise<Re
   if (p.startsWith('/dl/exe/')) return downloadExe(env, url);
   if (p === '/staged/latest.json') {
     // The app's staged updater treats 404 as "no staged channel" and falls back to the
-    // Supabase / release-page check (which the `releases` trigger keeps current).
+    // Neon / release-page check (which the `releases` table keeps current).
     return json({ ok: false, error: 'no_staged_channel' }, 404, { 'cache-control': 'no-store' });
   }
   return null;

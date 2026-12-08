@@ -1,17 +1,18 @@
 // /api/admin/*  — admin panel API.
 //
-// Authorisation, three layers:
-//   1. Valid Supabase session cookie (re-verified with Supabase on every request).
-//   2. The signed-in user's CONFIRMED email must be in ADMIN_EMAILS (allow-list).
-//   3. Every database call runs with the admin's OWN JWT, so Postgres RLS
-//      (public.is_admin(), see the SQL migrations) must agree. No service-role key.
-// State-changing calls also require a same-site Origin (CSRF) and are written to
-// public.admin_audit_log.
+// Authorisation, two layers:
+//   1. A valid Neon Auth session (cookie, re-validated with the Auth server) or a
+//      device-token Bearer session (desktop app).
+//   2. The signed-in email must be in ADMIN_EMAILS (allow-list).
+// Every database call runs over the Worker's own Postgres connection, so the
+// Worker code is the only SQL author; public.admins mirrors the allow-list for
+// display. State-changing calls also require a same-site Origin (CSRF) and are
+// written to public.admin_audit_log.
 
-import { fail, isSameSiteRequest, json, readJson, hex, type Env } from '../lib/http';
+import { b64encode, fail, isSameSiteRequest, json, readJson, hex, type Env } from '../lib/http';
 import { cmpVersion, isVersion } from '../lib/semver';
-import { getSession, isAdmin, publicUser, type Session } from '../lib/session';
-import { count, rest, storage } from '../lib/supabase';
+import { getBearerSession, getSession, isAdmin, publicUser, type Session } from '../lib/session';
+import { one, sql } from '../lib/neon';
 import { normalizeStored } from '../lib/plan-config';
 
 type Obj = Record<string, unknown>;
@@ -106,30 +107,52 @@ function dynamicRow(b: Obj, partial: boolean): Obj {
 }
 
 // ---------------------------------------------------------------------- helpers
-function dbError(r: { status: number; data: unknown }): Response {
-  const d = (isObj(r.data) ? r.data : {}) as Obj;
-  const code = String(d.code || '');
-  const raw = String(d.message || 'Database error');
+
+/** Map a Postgres/Neon driver error onto the panel's error contract. */
+function dbError(e: unknown): Response {
+  const err = isObj(e) ? e : {};
+  const code = String(err.code || '');
+  const raw = String(err.message || 'Database error');
   let message = raw;
   if (code === '23505') message = 'That version already exists for this platform/channel.';
   else if (code === '23514') message = /published_needs_sha/.test(raw) ? 'A published release needs its SHA-256 checksum.' : `Rejected by a database check: ${raw}`;
-  else if (code === 'PGRST205' || code === '42P01') message = 'A database table is missing. Apply the SQL migrations first (see supabase/SCHEMA.md).';
-  else if (code === 'PGRST202' || code === '42883') message = 'NOT_SET_UP: a database function is missing. Paste supabase/migrations/20261205200000_admin_panel_rpcs.sql into the Supabase SQL editor.';
-  else if (r.status === 401 || r.status === 403 || code === '42501') message = 'The database refused this action (RLS). Is the admin row present and your email confirmed?';
-  return fail(r.status >= 400 && r.status < 500 ? (r.status === 401 ? 403 : r.status) : 502, code || 'db_error', message);
+  else if (code === '42P01') message = 'A database table is missing. Apply the Neon migrations first (see neon/migrations).';
+  else if (code === '42883') message = 'NOT_SET_UP: a database function is missing. Apply neon/migrations/0001_fonix_schema.sql.';
+  else if (code === '42501') message = 'The database refused this action.';
+  const status = code === '23505' || code === '23514' ? 409 : code === '42P01' || code === '42883' ? 503 : 502;
+  return fail(status, code || 'db_error', message);
 }
 
 async function audit(env: Env, s: Session, action: string, targetType: string, targetId: string | null, before: unknown, after: unknown) {
-  await rest(env, 'admin_audit_log', {
-    method: 'POST', token: s.token, headers: { prefer: 'return=minimal' },
-    body: {
-      admin_email: s.user.email, admin_user_id: s.user.id, action, target_type: targetType,
-      target_id: targetId, before_json: before ?? null, after_json: after ?? null,
-    },
-  });
+  await sql(
+    env,
+    `insert into public.admin_audit_log (admin_email, admin_user_id, action, target_type, target_id, before_json, after_json)
+     values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)`,
+    [s.user.email, s.user.id, action, targetType, targetId, before === undefined ? null : JSON.stringify(before), after === undefined ? null : JSON.stringify(after)],
+  );
 }
 
-const one = (d: unknown): Obj | null => (Array.isArray(d) && isObj(d[0]) ? (d[0] as Obj) : null);
+const oneRow = (rows: unknown): Obj | null => (Array.isArray(rows) && isObj(rows[0]) ? (rows[0] as Obj) : null);
+
+/** Columns the admin API may write. Everything else in a mapped row is dropped. */
+const TABLE_COLUMNS: Record<string, string[]> = {
+  releases: ['version', 'platform', 'channel', 'notes', 'download_url', 'release_page_url', 'file_name', 'size_bytes', 'sha256', 'mandatory', 'min_supported_version', 'rollout_percent', 'published', 'published_at', 'created_by'],
+  dynamic_updates: ['version', 'channel', 'patch_kind', 'target_min_app', 'target_max_app', 'bundle_path', 'bundle_url', 'sha256', 'size_bytes', 'notes', 'rollout_percent', 'enabled', 'kill_switch', 'published_at', 'created_by'],
+};
+
+function insertStatement(table: string, row: Obj): { text: string; params: unknown[] } {
+  const cols = Object.keys(row).filter((c) => TABLE_COLUMNS[table].includes(c));
+  const params = cols.map((c) => row[c]);
+  return { text: `insert into public.${table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`, params };
+}
+
+function updateStatement(table: string, id: string, row: Obj): { text: string; params: unknown[] } {
+  const cols = Object.keys(row).filter((c) => TABLE_COLUMNS[table].includes(c));
+  const params = cols.map((c) => row[c]);
+  const sets = cols.map((c, i) => `${c} = $${i + 1}`);
+  if (TABLE_COLUMNS[table].includes('updated_at')) sets.push('updated_at = now()');
+  return { text: `update public.${table} set ${sets.join(', ')} where id = $${params.length + 1} returning *`, params: [...params, id] };
+}
 
 /** Generic list/create/patch/delete for a table with a uuid id. */
 async function crud(
@@ -137,8 +160,8 @@ async function crud(
   mapRow: (b: Obj, partial: boolean) => Obj, order: string,
 ): Promise<Response> {
   if (req.method === 'GET' && !id) {
-    const r = await rest(env, `${table}?select=*&order=${order}&limit=300`, { token: s.token });
-    return r.ok ? json({ ok: true, items: r.data }) : dbError(r);
+    const items = await sql(env, `select * from public.${table} order by ${order} limit 300`);
+    return json({ ok: true, items });
   }
   if (req.method === 'POST' && !id) {
     const body = await readJson<Obj>(req);
@@ -146,16 +169,14 @@ async function crud(
     const row = mapRow(body, false);
     row.created_by = s.user.email;
     if (row.published === true || row.enabled === true) row.published_at = new Date().toISOString();
-    const r = await rest(env, table, { method: 'POST', token: s.token, body: row, headers: { prefer: 'return=representation' } });
-    if (!r.ok) return dbError(r);
-    const created = one(r.data);
+    const { text, params } = insertStatement(table, row);
+    const created = oneRow(await sql(env, text, params));
     await audit(env, s, `${label}.create`, table, String(created?.id ?? ''), null, created);
     return json({ ok: true, item: created }, 201);
   }
   if (id && !UUID_RE.test(id)) return fail(400, 'bad_request', 'Bad id.');
-  const before = await rest(env, `${table}?id=eq.${id}&select=*&limit=1`, { token: s.token });
-  if (!before.ok) return dbError(before);
-  const prev = one(before.data);
+  if (!id) return fail(404, 'not_found', 'Not found.');
+  const prev = oneRow(await sql(env, `select * from public.${table} where id = $1 limit 1`, [id]));
   if (!prev) return fail(404, 'not_found', 'Not found.');
 
   if (req.method === 'PATCH') {
@@ -169,9 +190,8 @@ async function crud(
     if (table === 'dynamic_updates' && row.enabled === true && prev.kill_switch === true && row.kill_switch === undefined) {
       return fail(409, 'killed', 'This patch was killed. Restore it first (clear the kill switch) or publish a new version.');
     }
-    const r = await rest(env, `${table}?id=eq.${id}`, { method: 'PATCH', token: s.token, body: row, headers: { prefer: 'return=representation' } });
-    if (!r.ok) return dbError(r);
-    const after = one(r.data);
+    const { text, params } = updateStatement(table, id, row);
+    const after = oneRow(await sql(env, text, params));
     const action = row.kill_switch === true ? `${label}.kill` : `${label}.update`;
     await audit(env, s, action, table, id, prev, after);
     return json({ ok: true, item: after });
@@ -180,8 +200,7 @@ async function crud(
     if (prev.published_at && (prev.published === true || prev.enabled === true)) {
       return fail(409, 'still_live', 'Unpublish / disable it first, then delete.');
     }
-    const r = await rest(env, `${table}?id=eq.${id}`, { method: 'DELETE', token: s.token, headers: { prefer: 'return=minimal' } });
-    if (!r.ok) return dbError(r);
+    await sql(env, `delete from public.${table} where id = $1`, [id]);
     await audit(env, s, `${label}.delete`, table, id, prev, null);
     return json({ ok: true });
   }
@@ -203,42 +222,46 @@ async function upload(env: Env, s: Session, req: Request, url: URL): Promise<Res
   const sha256 = hex(await crypto.subtle.digest('SHA-256', buf));
   const path = `${channel}/${version}/${name}`;
   const mime = name.endsWith('.zip') ? 'application/zip' : name.endsWith('.js') ? 'application/javascript' : 'application/octet-stream';
-  const r = await storage(env, `object/app-updates/${path.split('/').map(encodeURIComponent).join('/')}`, {
-    method: 'POST', token: s.token, rawBody: buf, headers: { 'content-type': mime, 'cache-control': 'max-age=3600' },
-  });
-  if (!r.ok) {
-    const msg = isObj(r.data) ? String((r.data as Obj).message || (r.data as Obj).error || '') : '';
-    if (r.status === 409 || /exists|duplicate/i.test(msg)) return fail(409, 'exists', 'A file with this version/name already exists. Use a new version (bundles are immutable).');
-    if (/bucket not found/i.test(msg)) return fail(502, 'no_bucket', 'Storage bucket "app-updates" is missing. Apply the SQL migrations first.');
-    return fail(r.status >= 400 && r.status < 500 ? 403 : 502, 'upload_failed', msg || 'Upload failed.');
-  }
-  await audit(env, s, 'dynamic.upload', 'storage', path, null, { sha256, sizeBytes: buf.byteLength });
+  const inserted = oneRow(await sql(
+    env,
+    `insert into public.bundle_files (path, data_b64, content_type, sha256, size_bytes)
+     values ($1, $2, $3, $4, $5) on conflict (path) do nothing returning path`,
+    [path, b64encode(new Uint8Array(buf)), mime, sha256, buf.byteLength],
+  ));
+  if (!inserted) return fail(409, 'exists', 'A file with this version/name already exists. Use a new version (bundles are immutable).');
+  await audit(env, s, 'dynamic.upload', 'bundle_files', path, null, { sha256, sizeBytes: buf.byteLength });
   return json({ ok: true, bundle_path: path, sha256, size_bytes: buf.byteLength });
 }
 
 async function overview(env: Env, s: Session): Promise<Response> {
-  const since = new Date(Date.now() - 7 * 86400_000).toISOString();
-  const [rel, relPub, dyn, dynOn, fbNew, entActive, opens, latest, stats] = await Promise.all([
-    count(env, 'releases', '', s.token),
-    count(env, 'releases', 'published=eq.true', s.token),
-    count(env, 'dynamic_updates', '', s.token),
-    count(env, 'dynamic_updates', 'enabled=eq.true&kill_switch=eq.false', s.token),
-    count(env, 'feedback', 'status=in.(new,in_progress)', s.token),
-    count(env, 'entitlements', 'status=in.(active,trialing,lifetime)', s.token),
-    count(env, 'app_open_events', `opened_at=gte.${encodeURIComponent(since)}`, s.token),
-    rest<Array<{ version: string }>>(env, 'releases?published=eq.true&platform=eq.win32&channel=eq.stable&select=version&limit=100', { token: s.token }),
-    rest(env, 'rpc/admin_overview_stats', { method: 'POST', token: s.token, body: {} }),
-  ]);
-  const versions = (latest.ok && Array.isArray(latest.data) ? latest.data : []).map((x) => x.version).sort(cmpVersion);
+  const counts = await one<Record<string, number>>(
+    env,
+    `select
+       (select count(*) from public.releases)::int as rel,
+       (select count(*) from public.releases where published)::int as rel_pub,
+       (select count(*) from public.dynamic_updates)::int as dyn,
+       (select count(*) from public.dynamic_updates where enabled and not kill_switch)::int as dyn_on,
+       (select count(*) from public.feedback where status in ('new','in_progress'))::int as fb_new,
+       (select count(*) from public.entitlements where status in ('active','trialing','lifetime'))::int as ent_active,
+       (select count(*) from public.app_open_events where opened_at >= now() - interval '7 days')::int as opens7`,
+  );
+  const latest = await sql<{ version: string }>(
+    env, "select version from public.releases where published and platform = 'win32' and channel = 'stable' limit 100",
+  );
+  const versions = latest.map((x) => x.version).sort(cmpVersion);
+  let stats: Obj | null = null;
+  try {
+    stats = (await one<{ o: Obj }>(env, 'select public.fonix_admin_overview_stats() as o'))?.o ?? null;
+  } catch { /* migration missing: the panel shows a hint */ }
   return json({
     ok: true,
-    releases: { total: rel, published: relPub, latestStable: versions.length ? versions[versions.length - 1] : null },
-    dynamic: { total: dyn, live: dynOn },
-    feedbackNew: fbNew,
-    activeEntitlements: entActive,
-    appOpens7d: opens,
-    stats: stats.ok && isObj(stats.data) ? stats.data : null,
-    statsMissing: !stats.ok,
+    releases: { total: counts?.rel ?? 0, published: counts?.rel_pub ?? 0, latestStable: versions.length ? versions[versions.length - 1] : null },
+    dynamic: { total: counts?.dyn ?? 0, live: counts?.dyn_on ?? 0 },
+    feedbackNew: counts?.fb_new ?? 0,
+    activeEntitlements: counts?.ent_active ?? 0,
+    appOpens7d: counts?.opens7 ?? 0,
+    stats,
+    statsMissing: !stats,
   });
 }
 
@@ -246,26 +269,25 @@ const USER_COLS = 'id,email,display_name,created_at,last_sign_in_at,provider,pla
 
 async function users(env: Env, s: Session, url: URL): Promise<Response> {
   const q = (url.searchParams.get('q') || '').replace(/[*,()%\\"'_]/g, '').trim().slice(0, 100);
-  const rpc = await rest<Obj[]>(env, 'rpc/admin_list_users', { method: 'POST', token: s.token, body: { p_q: q || null, p_limit: 100, p_offset: 0 } });
-  if (rpc.ok && Array.isArray(rpc.data)) return json({ ok: true, rich: true, users: rpc.data.map((u) => ({ ...u, entitlement: { plan: u.plan, status: u.status, period_end: u.period_end } })) });
-  // Fallback until the SQL migration is applied: profiles + entitlements only.
-  const filter = q ? `&email=ilike.*${encodeURIComponent(q)}*` : '';
-  const p = await rest<Obj[]>(env, `profiles?select=id,email,display_name,created_at&order=created_at.desc&limit=100${filter}`, { token: s.token });
-  if (!p.ok) return dbError(p);
-  const list = Array.isArray(p.data) ? p.data : [];
-  const ids = list.map((u) => String(u.id)).filter((i) => UUID_RE.test(i));
-  let ents: Obj[] = [];
-  if (ids.length) {
-    const e = await rest<Obj[]>(env, `entitlements?user_id=in.(${ids.join(',')})&select=user_id,plan,status,period_end,updated_at`, { token: s.token });
-    if (e.ok && Array.isArray(e.data)) ents = e.data;
+  try {
+    const row = await one<{ list: Obj[] }>(env, 'select public.fonix_admin_list_users($1, $2, $3) as list', [q || null, 100, 0]);
+    const list = Array.isArray(row?.list) ? row!.list : [];
+    return json({ ok: true, rich: true, users: list.map((u) => ({ ...u, entitlement: { plan: u.plan, status: u.status, period_end: u.period_end } })) });
+  } catch (e) {
+    return dbError(e);
   }
-  return json({ ok: true, rich: false, users: list.map((u) => ({ ...u, entitlement: ents.find((x) => x.user_id === u.id) ?? null })) });
 }
 
 async function userLicenses(env: Env, s: Session, userId: string): Promise<Response> {
   if (!UUID_RE.test(userId)) return fail(400, 'bad_request', 'Bad user id.');
-  const r = await rest(env, `license_keys?user_id=eq.${userId}&select=id,key_hint,status,plan,note,email,customer_email,device_name,device_id,bound_device_id,duration_days,expires_at,activated_at,revoked_at,created_at&order=created_at.desc&limit=50`, { token: s.token });
-  return r.ok ? json({ ok: true, items: r.data }, 200, { 'cache-control': 'no-store' }) : dbError(r);
+  const items = await sql(
+    env,
+    `select id, key_hint, status, plan, note, email, email as customer_email, device_name, device_id,
+            device_id as bound_device_id, duration_days, expires_at, activated_at, revoked_at, created_at
+       from public.license_keys where user_id = $1 order by created_at desc limit 50`,
+    [userId],
+  );
+  return json({ ok: true, items }, 200, { 'cache-control': 'no-store' });
 }
 
 async function setEntitlement(env: Env, s: Session, req: Request, userId: string): Promise<Response> {
@@ -281,43 +303,55 @@ async function setEntitlement(env: Env, s: Session, req: Request, userId: string
     if (Number.isNaN(t)) return fail(400, 'bad_request', 'Invalid period end date.');
     periodEnd = new Date(t).toISOString();
   }
-  const prev = await rest<Obj[]>(env, `entitlements?user_id=eq.${userId}&select=*&limit=1`, { token: s.token });
-  if (!prev.ok) return dbError(prev);
-  const before = one(prev.data);
-  const row = { plan, status, period_end: periodEnd, updated_at: new Date().toISOString() };
-  const r = before
-    ? await rest(env, `entitlements?user_id=eq.${userId}`, { method: 'PATCH', token: s.token, body: row, headers: { prefer: 'return=representation' } })
-    : await rest(env, 'entitlements', { method: 'POST', token: s.token, body: { user_id: userId, ...row }, headers: { prefer: 'return=representation' } });
-  if (!r.ok) return dbError(r);
-  await audit(env, s, 'entitlement.set', 'entitlements', userId, before, one(r.data));
-  return json({ ok: true, entitlement: one(r.data) });
+  const before = oneRow(await sql(env, 'select * from public.entitlements where user_id = $1 limit 1', [userId]));
+  const row = oneRow(await sql(
+    env,
+    `insert into public.entitlements (user_id, plan, status, period_end, updated_at)
+     values ($1, $2, $3, $4, now())
+     on conflict (user_id) do update set plan = excluded.plan, status = excluded.status, period_end = excluded.period_end, updated_at = now()
+     returning *`,
+    [userId, plan, status, periodEnd],
+  ));
+  await audit(env, s, 'entitlement.set', 'entitlements', userId, before, row);
+  return json({ ok: true, entitlement: row });
 }
 
 async function settings(env: Env, s: Session, req: Request): Promise<Response> {
   if (req.method === 'GET') {
-    const r = await rest(env, 'update_settings?select=*&id=eq.1&limit=1', { token: s.token });
-    return r.ok ? json({ ok: true, settings: one(r.data) }) : dbError(r);
+    const row = await one(env, 'select * from public.update_settings where id = 1');
+    return json({ ok: true, settings: row });
   }
   if (req.method !== 'PATCH') return fail(405, 'method_not_allowed');
   const b = await readJson<Obj>(req);
   if (!b) return fail(400, 'bad_request', 'Invalid body.');
-  const row: Obj = { updated_at: new Date().toISOString(), updated_by: s.user.email };
-  if (b.exe_updates_enabled !== undefined) row.exe_updates_enabled = b.exe_updates_enabled === true;
-  if (b.dynamic_updates_enabled !== undefined) row.dynamic_updates_enabled = b.dynamic_updates_enabled === true;
-  if (b.message !== undefined) row.message = b.message ? strField(b.message, 500) : null;
-  const before = await rest(env, 'update_settings?select=*&id=eq.1&limit=1', { token: s.token });
-  const r = await rest(env, 'update_settings?id=eq.1', { method: 'PATCH', token: s.token, body: row, headers: { prefer: 'return=representation' } });
-  if (!r.ok) return dbError(r);
-  await audit(env, s, 'settings.update', 'update_settings', '1', one(before.data), one(r.data));
-  return json({ ok: true, settings: one(r.data) });
+  const sets: string[] = ['updated_at = now()', 'updated_by = $1'];
+  const params: unknown[] = [s.user.email];
+  if (b.exe_updates_enabled !== undefined) { params.push(b.exe_updates_enabled === true); sets.push(`exe_updates_enabled = $${params.length}`); }
+  if (b.dynamic_updates_enabled !== undefined) { params.push(b.dynamic_updates_enabled === true); sets.push(`dynamic_updates_enabled = $${params.length}`); }
+  if (b.message !== undefined) { params.push(b.message ? strField(b.message, 500) : null); sets.push(`message = $${params.length}`); }
+  const before = await one(env, 'select * from public.update_settings where id = 1');
+  const row = await one(env, `update public.update_settings set ${sets.join(', ')} where id = 1 returning *`, params);
+  await audit(env, s, 'settings.update', 'update_settings', '1', before, row);
+  return json({ ok: true, settings: row });
+}
+
+async function readPaymentPayload(env: Env): Promise<{ exists: boolean; payload: Obj }> {
+  const row = await one<{ payload: Obj }>(env, "select payload from public.payment_config where id = 'default'");
+  return { exists: Boolean(row), payload: isObj(row?.payload) ? row!.payload : {} };
+}
+
+async function writePaymentPayload(env: Env, payload: Obj): Promise<void> {
+  await sql(
+    env,
+    `insert into public.payment_config (id, payload, updated_at) values ('default', $1::jsonb, now())
+     on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
+    [JSON.stringify(payload)],
+  );
 }
 
 /** Plan, payment methods and support email, stored in payment_config.payload (id 'default'). Other payload keys are preserved. */
 async function planConfig(env: Env, s: Session, req: Request): Promise<Response> {
-  const read = await rest<Array<{ payload: Obj }>>(env, 'payment_config?select=payload&id=eq.default&limit=1', { token: s.token });
-  if (!read.ok) return dbError(read);
-  const row = Array.isArray(read.data) ? read.data[0] ?? null : null;
-  const payload: Obj = isObj(row?.payload) ? (row!.payload as Obj) : {};
+  const { payload } = await readPaymentPayload(env);
   if (req.method === 'GET') return json({ ok: true, config: normalizeStored(payload), methodsKnown: true });
   if (req.method !== 'PUT') return fail(405, 'method_not_allowed');
   const b = await readJson<Obj>(req, 64 * 1024);
@@ -327,10 +361,7 @@ async function planConfig(env: Env, s: Session, req: Request): Promise<Response>
   if (price !== '' && !(typeof price === 'number') && !/^\d+(\.\d{1,2})?$/.test(String(price))) throw new ValidationError('Price must be a number like 49 or 49.99.');
   if (typeof b.supportEmail === 'string' && b.supportEmail.trim() && !next.supportEmail) throw new ValidationError('Support email is not valid.');
   const merged: Obj = { ...payload, plan: next.plan, payments: next.payments, supportEmail: next.supportEmail };
-  const r = row
-    ? await rest(env, 'payment_config?id=eq.default', { method: 'PATCH', token: s.token, body: { payload: merged }, headers: { prefer: 'return=representation' } })
-    : await rest(env, 'payment_config', { method: 'POST', token: s.token, body: { id: 'default', payload: merged }, headers: { prefer: 'return=representation' } });
-  if (!r.ok) return dbError(r);
+  await writePaymentPayload(env, merged);
   await audit(env, s, 'plan_config.update', 'payment_config', 'default',
     { plan: payload.plan ?? null, payments: payload.payments ?? null, supportEmail: payload.supportEmail ?? null },
     { plan: merged.plan, payments: merged.payments, supportEmail: merged.supportEmail });
@@ -348,14 +379,23 @@ function noHashes(v: unknown): unknown {
   return v;
 }
 const LICENSE_ID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{1,18})$/i;
+const asJson = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(asJson);
+  if (isObj(v)) {
+    const o: Obj = {};
+    for (const [k, x] of Object.entries(v)) o[k] = asJson(x);
+    return o;
+  }
+  return v;
+};
 
-/** License keys (one device per key). All logic lives in Postgres RPCs; plaintext keys are shown once and never audited. */
+/** License keys (one device per key). All logic lives in Postgres functions; plaintext keys are shown once and never audited. */
 async function licensesAdmin(env: Env, s: Session, req: Request, id: string | null, sub: string | null): Promise<Response> {
   const noStore = { 'cache-control': 'no-store' };
   if (!id) {
     if (req.method === 'GET') {
-      const r = await rest(env, 'rpc/admin_list_licenses', { method: 'POST', token: s.token, body: {} });
-      return r.ok ? json({ ok: true, items: noHashes(Array.isArray(r.data) ? r.data : []) }, 200, noStore) : dbError(r);
+      const row = await one<{ items: unknown }>(env, 'select public.fonix_admin_list_licenses() as items');
+      return json({ ok: true, items: noHashes(asJson(row?.items ?? [])) }, 200, noStore);
     }
     if (req.method !== 'POST') return fail(405, 'method_not_allowed');
     const b = await readJson<Obj>(req, 8 * 1024);
@@ -375,56 +415,59 @@ async function licensesAdmin(env: Env, s: Session, req: Request, id: string | nu
       durationDays = Number(b.durationDays);
       if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 3650) throw new ValidationError('Duration must be 1-3650 days, or Lifetime.');
     }
-    const r = await rest(env, 'rpc/admin_create_license_keys', {
-      method: 'POST', token: s.token,
-      body: { p_count: n, p_plan: plan, p_note: note, p_device_id: deviceId, p_email: email, p_duration_days: durationDays },
-    });
-    if (!r.ok) return dbError(r);
+    const row = await one<{ keys: unknown }>(
+      env,
+      'select public.fonix_admin_create_keys($1, $2, $3, $4, $5, $6, $7) as keys',
+      [n, plan, note, deviceId, email, durationDays, s.user.email],
+    );
     await audit(env, s, 'license.create', 'license_keys', null, null, { count: n, plan, note, deviceId, email, durationDays });
-    return json({ ok: true, keys: noHashes(r.data), shownOnce: true }, 200, noStore);
+    return json({ ok: true, keys: noHashes(asJson(row?.keys ?? [])), shownOnce: true }, 200, noStore);
   }
   if (!LICENSE_ID_RE.test(id)) return fail(400, 'bad_request', 'Invalid license id.');
   if (req.method !== 'POST') return fail(405, 'method_not_allowed');
+  const numericId = Number(id);
+  if (!Number.isSafeInteger(numericId)) return fail(400, 'bad_request', 'Invalid license id.');
   if (sub === 'extend') {
     const b = await readJson<Obj>(req, 1024);
     const days = Number(b?.days);
     if (!Number.isInteger(days) || days < 1 || days > 3650) throw new ValidationError('Days must be a whole number from 1 to 3650.');
-    const r = await rest(env, 'rpc/admin_extend_license', { method: 'POST', token: s.token, body: { p_id: id, p_days: days } });
-    if (!r.ok) return dbError(r);
-    const o = one(Array.isArray(r.data) ? r.data : [r.data]) ?? (isObj(r.data) ? r.data : {});
+    const row = await one<{ o: Obj }>(env, 'select public.fonix_admin_extend_license($1, $2) as o', [numericId, days]);
+    const o = row?.o ?? {};
     if (o.ok === false) {
       const msg: Record<string, string> = { lifetime: 'This is a lifetime key; there is nothing to extend.', revoked: 'Revoked keys cannot be extended.', not_found: 'License not found.', user_has_other_license: 'The user already has another active license.' };
       return fail(409, String(o.code || 'extend_failed'), msg[String(o.code)] || 'Could not extend this license.');
     }
     return json({ ok: true, result: noHashes(o) }, 200, noStore);
   }
-  const rpc = sub === 'revoke' ? 'admin_revoke_license' : sub === 'reset-device' ? 'admin_reset_license_device' : null;
-  if (!rpc) return fail(404, 'not_found', 'Unknown license action.');
-  const r = await rest(env, `rpc/${rpc}`, { method: 'POST', token: s.token, body: { p_id: /^\d+$/.test(id) ? Number(id) : id } });
-  if (!r.ok) return dbError(r);
+  const fn = sub === 'revoke' ? 'fonix_admin_revoke_license' : sub === 'reset-device' ? 'fonix_admin_reset_device' : null;
+  if (!fn) return fail(404, 'not_found', 'Unknown license action.');
+  const row = await one<{ o: unknown }>(env, `select public.${fn}($1) as o`, [numericId]);
   await audit(env, s, sub === 'revoke' ? 'license.revoke' : 'license.reset_device', 'license_keys', id, null, null);
-  return json({ ok: true, result: noHashes(r.data) }, 200, noStore);
+  return json({ ok: true, result: noHashes(row?.o ?? null) }, 200, noStore);
 }
 
 async function feedbackAdmin(env: Env, s: Session, req: Request, id: string | null): Promise<Response> {
   if (req.method === 'GET') {
-    const r = await rest(env, 'feedback?select=*&order=created_at.desc&limit=100', { token: s.token });
-    return r.ok ? json({ ok: true, items: r.data }) : dbError(r);
+    const items = await sql(env, 'select * from public.feedback order by created_at desc limit 100');
+    return json({ ok: true, items });
   }
   if (req.method === 'PATCH' && id && UUID_RE.test(id)) {
     const b = await readJson<Obj>(req);
     if (!b) return fail(400, 'bad_request', 'Invalid body.');
-    const row: Obj = {};
+    const sets: string[] = [];
+    const params: unknown[] = [];
     if (b.status !== undefined) {
       if (!['new', 'in_progress', 'resolved', 'spam'].includes(String(b.status))) return fail(400, 'bad_request', 'Unknown status.');
-      row.status = b.status;
+      params.push(b.status); sets.push(`status = $${params.length}`);
     }
-    if (b.admin_notes !== undefined) row.admin_notes = b.admin_notes ? strField(b.admin_notes, 5000) : null;
-    if (!Object.keys(row).length) return fail(400, 'bad_request', 'Nothing to change.');
-    const r = await rest(env, `feedback?id=eq.${id}`, { method: 'PATCH', token: s.token, body: row, headers: { prefer: 'return=representation' } });
-    if (!r.ok) return dbError(r);
-    await audit(env, s, 'feedback.update', 'feedback', id, null, row);
-    return json({ ok: true, item: one(r.data) });
+    if (b.admin_notes !== undefined) {
+      params.push(b.admin_notes ? strField(b.admin_notes, 5000) : null); sets.push(`admin_notes = $${params.length}`);
+    }
+    if (!sets.length) return fail(400, 'bad_request', 'Nothing to change.');
+    params.push(id);
+    const item = oneRow(await sql(env, `update public.feedback set ${sets.join(', ')} where id = $${params.length} returning *`, params));
+    await audit(env, s, 'feedback.update', 'feedback', id, null, item);
+    return json({ ok: true, item });
   }
   return fail(405, 'method_not_allowed');
 }
@@ -459,10 +502,7 @@ function normalizePlans(input: unknown): Obj[] {
 }
 
 async function plansAdmin(env: Env, s: Session, req: Request): Promise<Response> {
-  const read = await rest<Array<{ payload: Obj }>>(env, 'payment_config?select=payload&id=eq.default&limit=1', { token: s.token });
-  if (!read.ok) return dbError(read);
-  const row = Array.isArray(read.data) ? read.data[0] ?? null : null;
-  const payload: Obj = isObj(row?.payload) ? (row!.payload as Obj) : {};
+  const { payload } = await readPaymentPayload(env);
   const support = isObj(payload.support) ? (payload.support as Obj) : {};
   const view = (p: Obj) => ({ plans: normalizePlans(p.plans), supportEmail: strField((isObj(p.support) ? (p.support as Obj).email : '') || p.supportEmail, 320) || '', whatsapp: strField(isObj(p.support) ? (p.support as Obj).whatsapp : '', 40) || '' });
   if (req.method === 'GET') return json({ ok: true, ...view(payload), hadCloud: Array.isArray(payload.plans) && payload.plans.some((x) => isObj(x) && !['monthly', 'yearly', 'lifetime'].includes(String(x.code)) || (isObj(x) && /cloud/i.test(String(x.name || '')))) });
@@ -484,58 +524,58 @@ async function plansAdmin(env: Env, s: Session, req: Request): Promise<Response>
   const mail = typeof b.supportEmail === 'string' ? b.supportEmail.trim() : '';
   if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) throw new ValidationError('Support email is not valid.');
   const wa = strField(b.whatsapp, 40) || '';
-  if (wa && !/^[+\d][\d\s-]{5,30}$/.test(wa)) throw new ValidationError('WhatsApp number is not valid.');
+  if (wa && /^[+\d][\d\s-]{5,30}$/.test(wa) === false) throw new ValidationError('WhatsApp number is not valid.');
   const merged: Obj = { ...payload, plans, support: { ...support, email: mail, whatsapp: wa } };
   if (mail || payload.supportEmail !== undefined) merged.supportEmail = mail;
-  const r = row
-    ? await rest(env, 'payment_config?id=eq.default', { method: 'PATCH', token: s.token, body: { payload: merged }, headers: { prefer: 'return=representation' } })
-    : await rest(env, 'payment_config', { method: 'POST', token: s.token, body: { id: 'default', payload: merged }, headers: { prefer: 'return=representation' } });
-  if (!r.ok) return dbError(r);
+  await writePaymentPayload(env, merged);
   await audit(env, s, 'plans.update', 'payment_config', 'default', { plans: payload.plans ?? null, support: payload.support ?? null }, { plans, support: merged.support });
   return json({ ok: true, ...view(merged), hadCloud: false });
 }
 
 // ------------------------------------------------------- telemetry, admins
 async function telemetryAdmin(env: Env, s: Session): Promise<Response> {
-  const d7 = encodeURIComponent(new Date(Date.now() - 7 * 86400_000).toISOString());
-  const d1 = encodeURIComponent(new Date(Date.now() - 86400_000).toISOString());
-  const [opens7, opens1, runs7, runsErr7, steps7, recentOpens, recentRuns, steps] = await Promise.all([
-    count(env, 'app_open_events', `opened_at=gte.${d7}`, s.token),
-    count(env, 'app_open_events', `opened_at=gte.${d1}`, s.token),
-    count(env, 'run_events', `at=gte.${d7}`, s.token),
-    count(env, 'run_events', `at=gte.${d7}&status=neq.ok`, s.token),
-    count(env, 'onboarding_step_events', `at=gte.${d7}`, s.token),
-    rest<Obj[]>(env, 'app_open_events?select=email,device_id,app_version,platform,os_version,opened_at,session_seconds&order=opened_at.desc&limit=20', { token: s.token }),
-    rest<Obj[]>(env, 'run_events?select=email,app_version,at,mode,route,status,error_kind,steps,tool_calls,tool_errors,duration_ms&order=at.desc&limit=20', { token: s.token }),
-    rest<Obj[]>(env, 'onboarding_step_events?select=step,at&at=gte.' + d7 + '&limit=1000', { token: s.token }),
+  const counts = await one<Record<string, number>>(
+    env,
+    `select
+       (select count(*) from public.app_open_events where opened_at >= now() - interval '7 days')::int as opens7,
+       (select count(*) from public.app_open_events where opened_at >= now() - interval '1 day')::int as opens1,
+       (select count(*) from public.run_events where at >= now() - interval '7 days')::int as runs7,
+       (select count(*) from public.run_events where at >= now() - interval '7 days' and status <> 'ok')::int as runs_err7,
+       (select count(*) from public.onboarding_step_events where at >= now() - interval '7 days')::int as steps7`,
+  );
+  const [recentOpens, recentRuns, steps] = await Promise.all([
+    sql(env, 'select email, device_id, app_version, platform, os_version, opened_at, session_seconds from public.app_open_events order by opened_at desc limit 20'),
+    sql(env, 'select email, app_version, at, mode, route, status, error_kind, steps, tool_calls, tool_errors, duration_ms from public.run_events order by at desc limit 20'),
+    sql(env, "select step, at from public.onboarding_step_events where at >= now() - interval '7 days' limit 1000"),
   ]);
   const byStep: Record<string, number> = {};
-  if (steps.ok && Array.isArray(steps.data)) for (const x of steps.data) byStep[String(x.step)] = (byStep[String(x.step)] || 0) + 1;
+  for (const x of steps) byStep[String(x.step)] = (byStep[String(x.step)] || 0) + 1;
   return json({
     ok: true,
-    opens7d: opens7, opens24h: opens1, runs7d: runs7, runErrors7d: runsErr7, onboardingSteps7d: steps7,
-    missing: { opens: !recentOpens.ok, runs: !recentRuns.ok, onboarding: !steps.ok },
-    recentOpens: recentOpens.ok ? recentOpens.data : [], recentRuns: recentRuns.ok ? recentRuns.data : [],
-    onboardingByStep: byStep,
+    opens7d: counts?.opens7 ?? 0, opens24h: counts?.opens1 ?? 0, runs7d: counts?.runs7 ?? 0, runErrors7d: counts?.runs_err7 ?? 0, onboardingSteps7d: counts?.steps7 ?? 0,
+    missing: { opens: false, runs: false, onboarding: false },
+    recentOpens, recentRuns, onboardingByStep: byStep,
   });
 }
 
 async function adminsList(env: Env, s: Session): Promise<Response> {
-  const r = await rest(env, 'admins?select=email,role,active,created_at&order=created_at.asc&limit=50', { token: s.token });
-  return r.ok ? json({ ok: true, items: r.data, allowList: (env.ADMIN_EMAILS || '').split(',').map((x) => x.trim()).filter(Boolean).length }) : dbError(r);
+  const items = await sql(env, 'select email, role, active, created_at from public.admins order by created_at asc limit 50');
+  return json({ ok: true, items, allowList: (env.ADMIN_EMAILS || '').split(',').map((x) => x.trim()).filter(Boolean).length });
 }
 
 // ---------------------------------------------------------------------- router
 export async function handleAdmin(req: Request, env: Env, url: URL): Promise<Response | null> {
   if (!url.pathname.startsWith('/api/admin/')) return null;
-  const s = await getSession(req, env, url);
+  const bearer = await getBearerSession(req, env);
+  const s = bearer ?? (await getSession(req, env, url));
   const attach = (res: Response) => {
     if (s) for (const c of s.setCookies) res.headers.append('set-cookie', c);
     return res;
   };
   if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
   if (!isAdmin(env, s.user)) return attach(fail(403, 'forbidden', 'This account is not an administrator.'));
-  if (req.method !== 'GET' && !isSameSiteRequest(req, url)) return attach(fail(403, 'bad_origin', 'Cross-site request blocked.'));
+  // Bearer requests carry no ambient cookie, so they cannot be CSRF; cookie POSTs must be same-site.
+  if (req.method !== 'GET' && !bearer && !isSameSiteRequest(req, url)) return attach(fail(403, 'bad_origin', 'Cross-site request blocked.'));
 
   const parts = url.pathname.slice('/api/admin/'.length).split('/').filter(Boolean);
   const [res, id, sub] = parts;
@@ -543,9 +583,9 @@ export async function handleAdmin(req: Request, env: Env, url: URL): Promise<Res
     let out: Response;
     if (res === 'me') out = json({ ok: true, user: publicUser(env, s.user) });
     else if (res === 'overview' && req.method === 'GET') out = await overview(env, s);
-    else if (res === 'releases') out = await crud(env, s, req, 'releases', id ?? null, 'release', releaseRow, 'created_at.desc');
+    else if (res === 'releases') out = await crud(env, s, req, 'releases', id ?? null, 'release', releaseRow, 'created_at desc');
     else if (res === 'dynamic' && id === 'upload' && req.method === 'POST') out = await upload(env, s, req, url);
-    else if (res === 'dynamic') out = await crud(env, s, req, 'dynamic_updates', id ?? null, 'dynamic', dynamicRow, 'created_at.desc');
+    else if (res === 'dynamic') out = await crud(env, s, req, 'dynamic_updates', id ?? null, 'dynamic', dynamicRow, 'created_at desc');
     else if (res === 'settings') out = await settings(env, s, req);
     else if (res === 'users' && id && sub === 'licenses' && req.method === 'GET') out = await userLicenses(env, s, id);
     else if (res === 'users' && req.method === 'GET') out = await users(env, s, url);
@@ -557,13 +597,12 @@ export async function handleAdmin(req: Request, env: Env, url: URL): Promise<Res
     else if (res === 'licenses') out = await licensesAdmin(env, s, req, id ?? null, sub ?? null);
     else if (res === 'feedback') out = await feedbackAdmin(env, s, req, id ?? null);
     else if (res === 'audit' && req.method === 'GET') {
-      const r = await rest(env, 'admin_audit_log?select=*&order=created_at.desc&limit=200', { token: s.token });
-      out = r.ok ? json({ ok: true, items: r.data }) : dbError(r);
-    } else out = fail(404, 'not_found', sub ? 'Unknown admin route.' : 'Unknown admin route.');
+      out = json({ ok: true, items: await sql(env, 'select * from public.admin_audit_log order by created_at desc limit 200') });
+    } else out = fail(404, 'not_found', 'Unknown admin route.');
     return attach(out);
   } catch (e) {
     if (e instanceof ValidationError) return attach(fail(400, 'validation', e.message));
     console.error('admin route failed', e);
-    return attach(fail(500, 'server_error', 'Unexpected server error.'));
+    return attach(dbError(e));
   }
 }

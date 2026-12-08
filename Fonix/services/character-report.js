@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // KYUN: Usman ko janna hai ke paid users mein kaunsa character sab se zyada
 // chal raha hai, taake usi ko behtar banaya jaye. Server par har user ki EK
-// row hai (supabase/user-characters.sql → `user_characters`): email +
+// row hai (Neon table `user_characters`): email +
 // character. Ye file us row ko taza rakhti hai.
 //
 // KAB BHEJA JATA HAI (renderer bulata hai, lib/character-report.ts):

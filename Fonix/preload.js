@@ -13,10 +13,10 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 //      (wohi shakl jo Electron "No handler registered" par deta hai), taake
 //      purane call-sites ka catch waise hi chale.
 //
-// Ye list HAATH SE MAT LIKHO. `npm run ipc:allowlist` electron/ ko scan kar ke
-// (ipcMain.handle / ipcMain.on / refuseKeyWrite) block dobara banata hai, aur
-// `npm run ipc:check` batata hai ke renderer koi aisa channel to nahi bula
-// raha jo list mein nahi. Build (build-production.js) check khud chalata hai.
+// Ye list HAATH SE likhi jati hai: jab main process mein koi naya
+// ipcMain.handle / ipcMain.on channel judta hai, uska naam yahan bhi jodna
+// zaroori hai (warna renderer ka call "No handler registered" ki shakl mein
+// reject hoga). `node --check` aur review is waqt wahid automatic check hain.
 //
 // Renderer -> main ke `on()` (main -> renderer events) par pehra nahi hai:
 // sunna koi ikhtiyar nahi deta.
@@ -390,9 +390,3 @@ contextBridge.exposeInMainWorld('electronAPI', {
     installUpdate: () => ipcRenderer.invoke('install-update'),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
 });
-// Compat bridge for Stonic shell
-try {
-  contextBridge.exposeInMainWorld('stonic', {
-    getHistory: () => ipcRenderer.invoke('stonic:get-history'),
-  });
-} catch (_) {}

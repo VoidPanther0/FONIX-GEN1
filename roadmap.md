@@ -12,7 +12,7 @@ The product should be powerful without pretending that cloud services can replac
 
 ## 2. Current repository baseline
 
-The latest inspected commit on `main` is `208cc7dd8e2dd4824b159ae137f8494e49dbd15b` (2026-12-08), titled “feat: add website build files, desktop UI components, and Neon database integration”.
+The latest inspected commit on `main` is `44a008774` (2026-12-08), titled “docs: add phased Fonix product and engineering roadmap”.
 
 Verified observations from the repository at inspection time:
 
@@ -21,10 +21,10 @@ Verified observations from the repository at inspection time:
 - Desktop UI is React/Vite under `Fonix/Desktop UI/`.
 - Existing code includes Python voice/computer-use runtimes, Electron main/preload/IPC services, skills, subagents, MCP-related IPC, memory, awareness and remote-control code.
 - Neon-related dependencies, service modules, migration scripts and smoke-test scripts are present. This proves partial integration, not that all Neon services or production data flows are correctly configured.
-- `AGENTS.md` still says backend and Python engines are out of scope.
+- `AGENTS.md` is the canonical repository contract and `CLAUDE.md` imports it. The earlier note that backend and Python engines were out of scope no longer matches the file.
 - `CLAUDE.md` currently imports `AGENTS.md`.
 - The latest commit reports no combined status entries through the inspected GitHub status endpoint. This is not proof that every CI workflow passed.
-- The website is Astro-based and must remain a distinct Astro application. Its exact package path and deployment configuration must be confirmed from the repository tree before changing it.
+- The website is Astro-based at `Fonix Ai Webside/` with a Cloudflare Worker API in `worker/`; it must remain a distinct Astro application.
 
 This baseline is not a full source audit. The first phase must map the complete repository, run the available checks and record reproducible bugs before architecture work begins.
 

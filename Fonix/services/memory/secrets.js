@@ -179,7 +179,7 @@ const KEY_PREFIXED = new RegExp(`(?<![A-Za-z0-9_-])(?:${[
   'polar_[A-Za-z0-9_]{20,}',
   'hf_[A-Za-z0-9]{20,}',
   'gsk_[A-Za-z0-9]{20,}',                               // Groq — Fonix ki apni settings mein lagti hai
-  'sb_secret_[A-Za-z0-9_-]{16,}',                       // Supabase
+  'sb_secret_[A-Za-z0-9_-]{16,}',                       // legacy Supabase secret key format (still redacted)
   'eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]*',   // JWT
 ].join('|')})`, 'g');
 // Ye teen prefix aam lafzon jaise hain ("polar_bear_photos_..."), is liye in

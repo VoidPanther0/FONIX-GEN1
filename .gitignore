@@ -13,7 +13,6 @@ release/
 .env
 .env.*
 !.env.example
-Fonix/config/supabase.json
 
 # ---- Python caches ----
 __pycache__/
@@ -31,3 +30,8 @@ desktop.ini
 *.tmp
 .vscode/
 .neon
+
+# ---- Local Worker secrets ----
+.dev.vars
+.dev.vars.*
+Fonix Ai Webside\wrangler.jsonc

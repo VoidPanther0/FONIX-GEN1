@@ -1,48 +1,83 @@
-// /api/auth/*  - Google-only sign-in against the SAME Supabase project the desktop app uses,
-// with the session kept in HttpOnly cookies. Email+password routes are permanently removed (410).
+// /api/auth/*  - sign-in through Neon Auth (Managed Better Auth), with the
+// session kept in first-party cookies relayed by this Worker.
 //
 //   POST /api/auth/logout
 //   GET  /api/auth/session
 //   GET  /api/auth/google?next=/account
-//   GET  /api/auth/callback  (Supabase redirects here after Google)
-//   GET  /api/me             session + plan (entitlement)
-//   GET  /api/auth/remote-token  short-lived access token for the /app phone remote (same-origin only)
-//   GET  /api/auth/app/start?challenge=&state=   desktop app: begin Google sign-in (see below)
-//   GET  /api/auth/app/callback                  Supabase returns here; redirects to /app-signin#ticket=...
-//   POST /api/auth/app/exchange {ticket, verifier}  -> session for the app (ticket <= 60 s, bound to the app's PKCE)
-//   POST /api/auth/app/refresh  {refresh_token}     -> new session for the app
-//   POST /api/auth/app/logout   (Bearer)            -> revoke
+//   GET  /api/auth/callback          (Neon Auth redirects here after Google)
+//   GET  /api/me                    session + plan (entitlement)
+//   GET  /api/auth/remote-token      short-lived sealed token for the /app phone remote
+//   GET  /api/auth/app/start?challenge=&state=   desktop app: begin Google sign-in
+//   GET  /api/auth/app/callback                  redirects to /app-signin#ticket=...
+//   POST /api/auth/app/exchange {ticket, verifier}  -> device session for the app
+//   POST /api/auth/app/refresh  {refresh_token}     -> same session again
+//   POST /api/auth/app/logout   (Bearer)            -> revoke the device session
 //   ANY  /api/auth/{login,signup,forgot,reset}  -> 410 Gone
+//   ANY  /api/auth/<anything else>  -> proxied to Neon Auth (get-session, sign-out, ...)
 
 import {
-  b64url, clearCookie, clientIp, fail, isSameSiteRequest, json, parseCookies, rateLimited, readJson,
+  clearCookie, fail, isSameSiteRequest, isSecure, json, parseCookies, rateLimited, readJson,
   safeNextPath, serializeCookie, type Env,
 } from '../lib/http';
-import { auth, rest, type SbSession } from '../lib/supabase';
+import { exchangeOAuthSession, proxyAuth } from '../lib/auth';
 import { open, safeEqual, seal, sha256b64url, TicketKeyMissing } from '../lib/ticket';
 import {
-  clearSessionCookies, getSession, isSecure, publicUser, sessionCookies,
+  createDeviceToken, getBearerSession, getSession, publicUser, revokeDeviceToken, syncProfile,
 } from '../lib/session';
+import { one } from '../lib/neon';
+
+const NEXT_COOKIE = 'fnx_next';
+const FLOW_COOKIE = 'fnx_flow';
+const REMOVED_ROUTES = new Set(['/api/auth/login', '/api/auth/signup', '/api/auth/forgot', '/api/auth/reset']);
 
 function withCookies(res: Response, cookies: string[]): Response {
   for (const c of cookies) res.headers.append('set-cookie', c);
   return res;
 }
 
-function appSession(s: SbSession) {
-  return { access_token: s.access_token, refresh_token: s.refresh_token, expires_in: s.expires_in || 3600, user: s.user ?? null };
+/** Turn a proxied {url} answer into the redirect the browser should follow. */
+async function redirectToProvider(upstream: Response): Promise<Response> {
+  const data = (await upstream.json().catch(() => null)) as { url?: string } | null;
+  if (!upstream.ok || !data?.url) return fail(502, 'auth_unavailable', 'Sign-in service is unavailable right now.');
+  const res = new Response(null, { status: 302, headers: { location: data.url, 'cache-control': 'no-store' } });
+  const headers = upstream.headers as Headers & { getSetCookie?: () => string[] };
+  for (const c of typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : []) res.headers.append('set-cookie', c);
+  return res;
 }
 
-/** Errors of the app hand-back flow are shown by the /app-signin page (fixed friendly texts, chosen by code). */
-function appPage(code: string, _status = 400): Response {
-  return new Response(null, { status: 302, headers: { location: `/app-signin#error=${code}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+function socialRequest(url: URL, callbackURL: string): Request {
+  return new Request(`${url.origin}/api/auth/sign-in/social`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'google', callbackURL }),
+  });
 }
 
-const REMOVED_ROUTES = new Set(['/api/auth/login', '/api/auth/signup', '/api/auth/forgot', '/api/auth/reset']);
+function appSession(token: string, user: unknown) {
+  return { access_token: token, refresh_token: token, expires_in: 60 * 60 * 24 * 3650, user };
+}
+
+/** The user shape the desktop app already reads (Supabase-compatible field names). */
+function appUser(user: { id: string; email: string; name?: string | null; image?: string | null }) {
+  return {
+    id: user.id,
+    email: user.email,
+    user_metadata: { full_name: user.name || null, avatar_url: user.image || null },
+    app_metadata: { provider: 'neon-auth' },
+  };
+}
+
+/** Errors of the app hand-back flow are shown by /app-signin (fixed friendly texts). */
+function appPage(code: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { location: `/app-signin#error=${code}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+  });
+}
 
 export async function handleAuth(req: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
-  const ip = clientIp(req);
+  const ip = req.headers.get('cf-connecting-ip') || 'unknown';
 
   if (REMOVED_ROUTES.has(path)) {
     return fail(410, 'gone', 'Email and password sign-in has been removed. Continue with Google at /login.');
@@ -54,139 +89,117 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     return withCookies(json({ ok: true, signedIn: true, user: publicUser(env, s.user) }), s.setCookies);
   }
 
+  if (path === '/api/me' && req.method === 'GET') {
+    const s = await getSession(req, env, url);
+    if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
+    await syncProfile(env, s.user);
+    const ent = await one<{ plan: string | null; status: string | null; period_end: string | null; updated_at: string }>(
+      env,
+      'select plan, status, period_end, updated_at from public.entitlements where user_id = $1 limit 1',
+      [s.user.id],
+    );
+    return withCookies(json({ ok: true, user: publicUser(env, s.user), entitlement: ent }), s.setCookies);
+  }
+
   if (path === '/api/auth/remote-token' && req.method === 'GET') {
-    // The phone remote (/app) needs the user's own access token to join its private Realtime
-    // channel. Only same-origin fetches may read it; no refresh token is ever exposed.
     const site = req.headers.get('sec-fetch-site');
     if (site && site !== 'same-origin') return fail(403, 'bad_origin', 'Cross-site request blocked.');
     const s = await getSession(req, env, url);
     if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
-    let exp = Date.now() + 50 * 60_000;
-    try { exp = JSON.parse(atob(s.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch { /* keep default */ }
-    return withCookies(json({ ok: true, access_token: s.token, expires_at: exp, user_id: s.user.id }), s.setCookies);
-  }
-
-  if (path === '/api/me' && req.method === 'GET') {
-    const s = await getSession(req, env, url);
-    if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
-    const ent = await rest<Array<Record<string, unknown>>>(
-      env, `entitlements?user_id=eq.${encodeURIComponent(s.user.id)}&select=plan,status,period_end,updated_at&limit=1`,
-      { token: s.token },
-    );
-    return withCookies(
-      json({ ok: true, user: publicUser(env, s.user), entitlement: ent.ok && ent.data ? ent.data[0] ?? null : null }),
-      s.setCookies,
-    );
+    let token: string;
+    try {
+      token = await seal(env, 'remote', { uid: s.user.id, email: s.user.email, exp: Date.now() + 50 * 60_000 });
+    } catch (e) {
+      if (e instanceof TicketKeyMissing) return fail(503, 'not_configured', 'Remote control is not configured on the server yet.');
+      throw e;
+    }
+    return withCookies(json({ ok: true, access_token: token, expires_at: Date.now() + 50 * 60_000, user_id: s.user.id }), s.setCookies);
   }
 
   if (path === '/api/auth/google' && req.method === 'GET') {
     if (rateLimited(`google:${ip}`, 30, 60_000)) return fail(429, 'rate_limited', 'Too many attempts. Wait a minute.');
-    const verifierBytes = crypto.getRandomValues(new Uint8Array(48));
-    const verifier = b64url(verifierBytes);
-    const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-    const secure = isSecure(url);
     const next = safeNextPath(url.searchParams.get('next'));
-    const authorize = `${env.SUPABASE_URL}/auth/v1/authorize?provider=google`
-      + `&redirect_to=${encodeURIComponent(`${url.origin}/api/auth/callback`)}`
-      + `&code_challenge=${challenge}&code_challenge_method=s256`;
-    const res = new Response(null, { status: 302, headers: { location: authorize, 'cache-control': 'no-store' } });
-    res.headers.append('set-cookie', serializeCookie('sb_pkce', verifier, { maxAge: 600, secure, path: '/api/auth' }));
-    res.headers.append('set-cookie', serializeCookie('sb_next', next, { maxAge: 600, secure, path: '/api/auth' }));
+    const res = await redirectToProvider(await proxyAuth(socialRequest(url, `${url.origin}/api/auth/callback`), env, url, 'sign-in/social'));
+    res.headers.append('set-cookie', serializeCookie(NEXT_COOKIE, next, { maxAge: 600, secure: isSecure(url), path: '/api/auth' }));
     return res;
   }
 
   if (path === '/api/auth/callback' && req.method === 'GET') {
-    const secure = isSecure(url);
-    const cookies = parseCookies(req);
-    const fin = (location: string, extra: string[] = []) => {
-      const r = new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } });
-      for (const c of extra) r.headers.append('set-cookie', c);
-      r.headers.append('set-cookie', clearCookie('sb_pkce', secure, '/api/auth'));
-      r.headers.append('set-cookie', clearCookie('sb_next', secure, '/api/auth'));
-      return r;
-    };
-    const code = url.searchParams.get('code');
-    const verifier = cookies.sb_pkce;
-    const provErr = url.searchParams.get('error');
-    const provDesc = (url.searchParams.get('error_description') || '').replace(/[\u0000-\u001f<>]/g, ' ').slice(0, 160);
-    const bad = (e: string, extra = '') => {
-      // Log only a short code and Supabase's public error text: never the code, verifier or tokens.
-      console.warn('auth.callback.fail', JSON.stringify({ e, provErr, provDesc: provDesc.slice(0, 80), hasCode: !!code, hasPkce: !!verifier, extra }));
-      const d = e === 'provider_error' && (provDesc || provErr) ? `&detail=${encodeURIComponent(provDesc || provErr || '')}` : '';
-      return fin(`/login?error=${e}${d}`);
-    };
-    if (provErr || url.searchParams.get('error_code')) return bad('provider_error');
-    if (!code) return bad('no_code');
-    if (!verifier) return bad('state_mismatch', 'pkce cookie missing');
-    if (rateLimited(`cb:${ip}`, 30, 60_000)) return bad('exchange_failed', 'rate_limited');
-    const r = await auth<SbSession>(env, 'token?grant_type=pkce', {
-      method: 'POST', body: { auth_code: code, code_verifier: verifier },
+    const next = safeNextPath(parseCookies(req)[NEXT_COOKIE]);
+    const { user, cookies, status } = await exchangeOAuthSession(req, env, url);
+    if (!user) {
+      // No tokens or cookies in the log, only what the exchange saw.
+      console.warn('auth.callback.fail', JSON.stringify({
+        status,
+        hasVerifier: url.searchParams.has('neon_auth_session_verifier'),
+        verifierLen: (url.searchParams.get('neon_auth_session_verifier') || '').length,
+        hasCode: url.searchParams.has('code'),
+        hasChallenge: Boolean(parseCookies(req)['__Secure-neon-auth.session_challenge'] || parseCookies(req)['__Secure-neon-auth.session_challange']),
+        cookieNames: Object.keys(parseCookies(req)).filter((k) => k.startsWith('__Secure')).join(','),
+        referer: (req.headers.get('referer') || '').slice(0, 80),
+      }));
+    } else {
+      console.log('auth.callback.ok', JSON.stringify({ uid: user.id }));
+    }
+    const res = new Response(null, {
+      status: 302,
+      headers: { location: user ? next : '/login?error=exchange_failed', 'cache-control': 'no-store' },
     });
-    if (!r.ok || !r.data?.access_token) return bad('exchange_failed', `status ${r.status}`);
-    if (!r.data.refresh_token) return bad('session_failed', 'no refresh token');
-    console.log('auth.callback.ok', JSON.stringify({ uid: r.data.user?.id ?? null }));
-    return fin(safeNextPath(cookies.sb_next), sessionCookies(r.data, url));
+    for (const c of cookies) res.headers.append('set-cookie', c);
+    res.headers.append('set-cookie', clearCookie(NEXT_COOKIE, isSecure(url), '/api/auth'));
+    return res;
   }
 
-
-  // ---------------------------------------------------------------------------------------
-  // Desktop app sign-in through this site. The app never talks to Supabase auth directly.
-  //  1. app opens /api/auth/app/start?challenge=<S256 of its secret verifier>&state=<random>
-  //  2. we run Google/Supabase PKCE server-side (our own verifier in an encrypted cookie)
-  //  3. /api/auth/app/callback turns the result into a ticket: AES-GCM{refresh_token, challenge, exp 60 s}
-  //     and redirects to /app-signin#ticket=..&state=.. which opens fonix://auth?ticket=..&state=..
-  //  4. the app POSTs {ticket, verifier}; we check sha256(verifier)==challenge and trade the
-  //     refresh token for a fresh session. Supabase refresh tokens are single-use, so a replayed
-  //     ticket fails once the first exchange has rotated it.
-  // ---------------------------------------------------------------------------------------
+  // ------------------------------------------------ desktop app sign-in
+  // The app opens /api/auth/app/start?challenge=<S256 of its verifier>&state=..
+  // We run the Google flow server-side, then hand back a one-time ticket that
+  // the app trades for a long-lived device token.
   if (path === '/api/auth/app/start' && req.method === 'GET') {
-    if (rateLimited(`appstart:${ip}`, 20, 60_000)) return appPage('rate_limited', 429);
+    if (rateLimited(`appstart:${ip}`, 20, 60_000)) return appPage('rate_limited');
     const challenge = url.searchParams.get('challenge') || '';
     const state = url.searchParams.get('state') || '';
-    if (!/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) {
-      return appPage('invalid_link', 400);
-    }
-    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
-    const sbChallenge = await sha256b64url(verifier);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) return appPage('invalid_link');
     let flow: string;
     try {
-      flow = await seal(env, 'flow', { v: verifier, c: challenge, s: state, exp: Date.now() + 10 * 60_000 });
+      flow = await seal(env, 'flow', { c: challenge, s: state, exp: Date.now() + 10 * 60_000 });
     } catch (e) {
-      if (e instanceof TicketKeyMissing) return appPage('not_configured', 503);
+      if (e instanceof TicketKeyMissing) return appPage('not_configured');
       throw e;
     }
-    const secure = isSecure(url);
-    const authorize = `${env.SUPABASE_URL}/auth/v1/authorize?provider=google`
-      + `&redirect_to=${encodeURIComponent(`${url.origin}/api/auth/app/callback`)}`
-      + `&code_challenge=${sbChallenge}&code_challenge_method=s256`;
-    const res = new Response(null, { status: 302, headers: { location: authorize, 'cache-control': 'no-store' } });
-    res.headers.append('set-cookie', serializeCookie('sb_app', flow, { maxAge: 600, secure, path: '/api/auth/app' }));
+    const res = await redirectToProvider(
+      await proxyAuth(socialRequest(url, `${url.origin}/api/auth/app/callback`), env, url, 'sign-in/social'),
+    );
+    res.headers.append('set-cookie', serializeCookie(FLOW_COOKIE, flow, { maxAge: 600, secure: isSecure(url), path: '/api/auth/app' }));
     return res;
   }
 
   if (path === '/api/auth/app/callback' && req.method === 'GET') {
     const secure = isSecure(url);
-    const done = (frag: string) => {
-      const r = new Response(null, { status: 302, headers: { location: `/app-signin#${frag}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
-      r.headers.append('set-cookie', clearCookie('sb_app', secure, '/api/auth/app'));
+    const done = (fragment: string) => {
+      const r = new Response(null, {
+        status: 302,
+        headers: { location: `/app-signin#${fragment}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+      });
+      r.headers.append('set-cookie', clearCookie(FLOW_COOKIE, secure, '/api/auth/app'));
       return r;
     };
-    const errFrag = (code: string) => 'error=' + code;
-    if (rateLimited(`appcb:${ip}`, 30, 60_000)) return done(errFrag('rate_limited'));
+    if (rateLimited(`appcb:${ip}`, 30, 60_000)) return done('error=rate_limited');
     let flow: Record<string, any> | null;
     try {
-      flow = await open(env, 'flow', parseCookies(req).sb_app || '');
+      flow = await open(env, 'flow', parseCookies(req)[FLOW_COOKIE] || '');
     } catch (e) {
-      if (e instanceof TicketKeyMissing) return done(errFrag('not_configured'));
+      if (e instanceof TicketKeyMissing) return done('error=not_configured');
       throw e;
     }
-    const code = url.searchParams.get('code');
-    if (!flow) return done(errFrag('expired'));
-    if (!code) return done(errFrag('cancelled'));
-    const r = await auth<SbSession>(env, 'token?grant_type=pkce', { method: 'POST', body: { auth_code: code, code_verifier: flow.v } });
-    if (!r.ok || !r.data?.refresh_token) return done(errFrag('failed'));
-    const ticket = await seal(env, 'ticket', { rt: r.data.refresh_token, c: flow.c, exp: Date.now() + 60_000 });
-    return done(`ticket=${ticket}&state=${encodeURIComponent(flow.s)}`);
+    if (!flow) return done('error=expired');
+    const { user, cookies } = await exchangeOAuthSession(req, env, url);
+    if (!user) return done('error=failed');
+    await syncProfile(env, user);
+    const deviceToken = await createDeviceToken(env, user.id, req.headers.get('user-agent')?.slice(0, 200) || null);
+    const ticket = await seal(env, 'ticket', { dt: deviceToken, c: flow.c, u: appUser(user), exp: Date.now() + 60_000 });
+    const r = done(`ticket=${ticket}&state=${encodeURIComponent(flow.s)}`);
+    for (const c of cookies) r.headers.append('set-cookie', c);
+    return r;
   }
 
   if (path === '/api/auth/app/exchange' && req.method === 'POST') {
@@ -196,15 +209,19 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     const verifier = typeof body?.verifier === 'string' ? body.verifier : '';
     if (!ticketStr || !/^[A-Za-z0-9_-]{32,256}$/.test(verifier)) return fail(400, 'bad_request', 'Invalid request.');
     let t: Record<string, any> | null;
-    try { t = await open(env, 'ticket', ticketStr); } catch (e) {
+    try {
+      t = await open(env, 'ticket', ticketStr);
+    } catch (e) {
       if (e instanceof TicketKeyMissing) return fail(503, 'not_configured', 'App sign-in is not configured on the server yet.');
       throw e;
     }
-    if (!t || typeof t.rt !== 'string' || typeof t.c !== 'string') return fail(401, 'bad_ticket', 'This sign-in expired. Start again from the Fonix app.');
-    if (!safeEqual(await sha256b64url(verifier), t.c)) return fail(401, 'bad_verifier', 'This sign-in does not belong to this app session.');
-    const r = await auth<SbSession>(env, 'token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: t.rt } });
-    if (!r.ok || !r.data?.access_token) return fail(401, 'bad_ticket', 'This sign-in was already used or expired. Start again from the Fonix app.');
-    return json({ ok: true, session: appSession(r.data) });
+    if (!t || typeof t.dt !== 'string' || typeof t.c !== 'string') {
+      return fail(401, 'bad_ticket', 'This sign-in expired. Start again from the Fonix app.');
+    }
+    if (!safeEqual(await sha256b64url(verifier), t.c)) {
+      return fail(401, 'bad_verifier', 'This sign-in does not belong to this app session.');
+    }
+    return json({ ok: true, session: appSession(t.dt, t.u ?? null) });
   }
 
   if (path === '/api/auth/app/refresh' && req.method === 'POST') {
@@ -212,29 +229,34 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     const body = await readJson<Record<string, unknown>>(req);
     const rt = typeof body?.refresh_token === 'string' ? body.refresh_token : '';
     if (!/^[A-Za-z0-9._-]{6,4096}$/.test(rt)) return fail(400, 'bad_request', 'Invalid request.');
-    const r = await auth<SbSession>(env, 'token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: rt } });
-    if (!r.ok || !r.data?.access_token) {
-      // 401 = the token is really dead (sign the app out); 502 = Supabase unreachable (keep the session).
-      return r.status >= 400 && r.status < 500 ? fail(401, 'invalid_refresh', 'Session expired. Sign in again.') : fail(502, 'upstream', 'Sign-in service unavailable.');
-    }
-    return json({ ok: true, session: appSession(r.data) });
+    const probe = new Request(url.origin, { headers: { authorization: `Bearer ${rt}` } });
+    const s = await getBearerSession(probe, env);
+    if (!s) return fail(401, 'invalid_refresh', 'Session expired. Sign in again.');
+    return json({ ok: true, session: appSession(rt, appUser(s.user)) });
   }
 
   if (path === '/api/auth/app/logout' && req.method === 'POST') {
     const m = /^Bearer\s+([A-Za-z0-9._-]{20,4096})$/.exec(req.headers.get('authorization') || '');
-    if (m) await auth(env, 'logout?scope=local', { method: 'POST', token: m[1] });
+    if (m) await revokeDeviceToken(env, m[1]);
     return json({ ok: true });
   }
 
-  // ---- everything below is a state-changing POST ----
-  if (!path.startsWith('/api/auth/') || req.method !== 'POST') return null;
-  if (!isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
-
-  if (path === '/api/auth/logout') {
-    const s = await getSession(req, env, url);
-    if (s) await auth(env, 'logout', { method: 'POST', token: s.token });
-    return withCookies(json({ ok: true }), clearSessionCookies(url));
+  if (path === '/api/auth/logout' && req.method === 'POST') {
+    if (!isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
+    const upstream = await proxyAuth(req, env, url, 'sign-out');
+    const res = json({ ok: true });
+    const headers = upstream.headers as Headers & { getSetCookie?: () => string[] };
+    for (const c of typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : []) res.headers.append('set-cookie', c);
+    res.headers.append('set-cookie', clearCookie(NEXT_COOKIE, isSecure(url), '/api/auth'));
+    return res;
   }
 
+  // Everything else under /api/auth/ is Neon Auth's own API (get-session,
+  // sign-out, sign-in/email, ...): proxy it and relay the cookies.
+  if (path.startsWith('/api/auth/')) {
+    const rest = path.slice('/api/auth/'.length);
+    if (!rest) return null;
+    return proxyAuth(req, env, url, rest);
+  }
   return null;
 }

@@ -1,8 +1,9 @@
 const { app, BrowserWindow, ipcMain, nativeImage, clipboard, powerMonitor, Tray, Menu, protocol, net, shell } = require('electron');
 const path = require('path');
 
-// Local dev secrets: the root .env is git-ignored. Packaged builds read
-// Fonix/config/supabase.json instead (see services/cloud-config.js).
+// Local dev secrets: the root .env is git-ignored. Account, licence and update
+// traffic goes through the Fonix website Worker backed by Neon (see
+// services/local-api.js and services/neon/).
 try { require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true }); } catch { /* optional */ }
 
 const http = require('http');
@@ -51,7 +52,6 @@ const { GestureControl } = require('./services/gesture-control');
 const { WakeWordService } = require('./services/wake-word');
 const { setupStagedUpdater, recoverAfterBoot } = require('./services/staged-updater');
 const keyStore = require('./services/key-store');
-const { supabaseUrl, supabaseAnonKey } = require('./services/cloud-config');
 const telemetry = require('./services/telemetry');
 const voiceRuntime = require('./services/voice-runtime');
 const neon = require('./services/neon');
@@ -923,18 +923,13 @@ app.whenReady().then(async () => {
     return { success: true };
   });
 
-  // Supabase — user's own project. Values come from .env (dev) or
-  // Fonix/config/supabase.json (packaged); no key is hardcoded here.
-  ipcMain.handle('stonic-cloud-supabase-config', async () => ({
-    success: true,
-    url: supabaseUrl(),
-    anonKey: supabaseAnonKey(),
-  }));
-  ipcMain.handle('maya-cloud-supabase-config', async () => ({
-    success: true,
-    url: supabaseUrl(),
-    anonKey: supabaseAnonKey(),
-  }));
+  // Cloud sign-in and data now run through the Fonix website Worker backed by
+  // Neon. The old renderer still asks for a Supabase config; answer honestly
+  // (no URL, no key) so cloud features stay off and the app keeps working in
+  // local / BYOK mode instead of talking to a retired project.
+  const retiredCloudConfig = { success: false, configured: false, url: '', anonKey: '', error: 'cloud_moved_to_worker' };
+  ipcMain.handle('stonic-cloud-supabase-config', async () => ({ ...retiredCloudConfig }));
+  ipcMain.handle('maya-cloud-supabase-config', async () => ({ ...retiredCloudConfig }));
 
   try {
     await startUiServer();

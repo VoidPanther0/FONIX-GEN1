@@ -1,15 +1,16 @@
-// /api/license/*  — one license key, one device, fully server-side.
-//   POST /api/license/activate   { key, deviceId, deviceName }   -> rpc activate_license
-//   GET  /api/license/status?deviceId=...                         -> rpc license_status
-//   GET  /api/license/request                                     -> rpc license_request_status
-//   POST /api/license/request    { deviceId, note }              -> rpc request_license
-// Auth: Authorization: Bearer <Supabase access token> (desktop app) or the site cookie session
-// (cookie POSTs also need a same-site Origin). The RPCs run with the user's own JWT; the key is
-// never logged, stored or echoed back.
+// /api/license/*  - one license key, one device, fully server-side.
+//   POST /api/license/activate   { key, deviceId, deviceName }
+//   GET  /api/license/status?deviceId=...
+//   GET  /api/license/request
+//   POST /api/license/request    { deviceId, note }
+// Auth: Authorization: Bearer <device token> (desktop app) or the site cookie
+// session (cookie POSTs also need a same-site Origin). All licence logic runs
+// in Postgres functions (see neon/migrations/0001_fonix_schema.sql); the key is
+// never logged, stored in plaintext or echoed back.
 
 import { clientIp, fail, isSameSiteRequest, json, rateLimited, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession, type Session } from '../lib/session';
-import { rest } from '../lib/supabase';
+import { one } from '../lib/neon';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -28,11 +29,25 @@ export const LICENSE_MESSAGES: Record<string, string> = {
 };
 const HTTP_FOR_CODE: Record<string, number> = { invalid_key: 404, key_in_use: 409, device_mismatch: 409, expired: 403, revoked: 403, too_many_attempts: 429 };
 
-/** The RPCs return jsonb; PostgREST may hand it back bare or wrapped in an array. */
-const firstObj = (d: unknown): Obj | null => (isObj(d) ? d : Array.isArray(d) && isObj(d[0]) ? (d[0] as Obj) : null);
+/**
+ * Call one of the licence SQL functions. `status: 404` keeps the old
+ * "not deployed yet" meaning when the function is missing.
+ */
+async function licenseFn(env: Env, fn: string, args: unknown[]): Promise<{ ok: boolean; o: Obj | null; status: number }> {
+  const params = args.map((_, i) => `$${i + 1}`).join(', ');
+  try {
+    const row = await one<{ o: unknown }>(env, `select public.${fn}(${params}) as o`, args);
+    return { ok: true, o: isObj(row?.o) ? row!.o as Obj : null, status: 200 };
+  } catch (e) {
+    const code = String((e as { code?: string })?.code || '');
+    if (code === '42883') return { ok: false, o: null, status: 404 };
+    console.error('license fn failed', fn, (e as Error)?.message);
+    return { ok: false, o: null, status: 502 };
+  }
+}
 
 export interface LicenseState {
-  available: boolean; // false when the RPC is not deployed yet
+  available: boolean;
   active: boolean;
   plan: string | null;
   deviceMatch: boolean;
@@ -46,7 +61,7 @@ export interface LicenseState {
 }
 
 export interface LicenseRequestState {
-  available: boolean; // false when the RPC is not deployed yet
+  available: boolean;
   canRequest: boolean;
   lastRequestAt: string | null;
   nextRequestAt: string | null;
@@ -67,17 +82,16 @@ export const REQUEST_MESSAGES: Record<string, string> = {
   not_signed_in: 'Sign in required.',
 };
 
-async function licenseRequestStatus(env: Env, token: string): Promise<LicenseRequestState | null> {
-  const r = await rest(env, 'rpc/license_request_status', { method: 'POST', token, body: {} });
+async function licenseRequestStatus(env: Env, userId: string): Promise<LicenseRequestState | null> {
+  const r = await licenseFn(env, 'fonix_request_status', [userId]);
   if (r.status === 404) {
     return {
       available: false, canRequest: false, lastRequestAt: null, nextRequestAt: null,
       cooldownDays: LICENSE_REQUEST_DAYS, durationDays: LICENSE_REQUEST_DAYS, hasActiveLicense: false, licenseExpiresAt: null,
     };
   }
-  if (!r.ok) return null;
-  const o = firstObj(r.data);
-  if (!o) return null;
+  if (!r.ok || !r.o) return null;
+  const o = r.o;
   return {
     available: true,
     canRequest: o.can_request === true,
@@ -90,11 +104,13 @@ async function licenseRequestStatus(env: Env, token: string): Promise<LicenseReq
   };
 }
 
-export async function licenseStatus(env: Env, token: string, deviceId: string): Promise<LicenseState | null> {
-  const r = await rest(env, 'rpc/license_status', { method: 'POST', token, body: { p_device_id: deviceId } });
-  if (r.status === 404) return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
+export async function licenseStatus(env: Env, userId: string, deviceId: string): Promise<LicenseState | null> {
+  const r = await licenseFn(env, 'fonix_license_status', [userId, deviceId]);
+  if (r.status === 404) {
+    return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
+  }
   if (!r.ok) return null;
-  const o = firstObj(r.data) ?? {};
+  const o = r.o ?? {};
   return {
     available: true,
     active: o.active === true,
@@ -132,7 +148,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
 
   if (p === '/api/license/request') {
     if (req.method === 'GET') {
-      const st = await licenseRequestStatus(env, s.token);
+      const st = await licenseRequestStatus(env, s.user.id);
       if (!st) return done(fail(502, 'license_unavailable', 'Could not check your request status right now.'), s);
       if (!st.available) return done(fail(503, 'license_unavailable', 'License requests are not set up yet.'), s);
       return done(json({
@@ -157,11 +173,9 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
     const note = (typeof b?.note === 'string' ? b.note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() : '').slice(0, 600);
     if (!DEVICE_RE.test(deviceId)) return done(json({ ok: false, code: 'bad_device', message: REQUEST_MESSAGES.bad_device }, 400), s);
 
-    const r = await rest(env, 'rpc/request_license', {
-      method: 'POST', token: s.token, body: { p_device_id: deviceId, p_note: note || null },
-    });
+    const r = await licenseFn(env, 'fonix_request_license', [s.user.id, deviceId, note || null]);
     if (r.status === 404) return done(fail(503, 'license_unavailable', 'License requests are not set up yet.'), s);
-    const o = firstObj(r.data);
+    const o = r.o;
     if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not save your request right now. Try again shortly.'), s);
     const code = typeof o.code === 'string' ? o.code : o.ok === true ? 'ok' : 'unknown';
     if (o.ok === true) {
@@ -192,7 +206,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
     if (req.method !== 'GET') return done(fail(405, 'method_not_allowed'), s);
     const deviceId = url.searchParams.get('deviceId') || 'web-account';
     if (!DEVICE_RE.test(deviceId)) return done(fail(400, 'bad_request', 'deviceId is missing or not valid.'), s);
-    const st = await licenseStatus(env, s.token, deviceId);
+    const st = await licenseStatus(env, s.user.id, deviceId);
     if (!st) return done(fail(502, 'license_unavailable', 'Could not check your license right now.'), s);
     if (!st.available) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
     return done(json({
@@ -216,11 +230,9 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
   if (!KEY_RE.test(key)) return done(json({ ok: false, code: 'invalid_key', message: LICENSE_MESSAGES.invalid_key }, 400), s);
   if (!DEVICE_RE.test(deviceId)) return done(fail(400, 'bad_request', 'deviceId is missing or not valid.'), s);
 
-  const r = await rest(env, 'rpc/activate_license', {
-    method: 'POST', token: s.token, body: { p_key: key, p_device_id: deviceId, p_device_name: deviceName || null },
-  });
+  const r = await licenseFn(env, 'fonix_activate_license', [s.user.id, key, deviceId, deviceName || null]);
   if (r.status === 404) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
-  const o = firstObj(r.data);
+  const o = r.o;
   if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not activate right now. Try again shortly.'), s);
   const code = typeof o.code === 'string' ? o.code : o.ok === true ? 'ok' : 'invalid_key';
   if (o.ok === true) {

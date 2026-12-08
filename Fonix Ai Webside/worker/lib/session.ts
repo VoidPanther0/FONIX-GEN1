@@ -1,77 +1,19 @@
-// Cookie session handling on top of Supabase Auth.
+// Session handling on top of Neon Auth.
 //
-// The browser never sees the tokens: they live in HttpOnly cookies set by this
-// Worker. Every protected request re-validates the access token with Supabase
-// (the authority), refreshing it with the refresh cookie when it has expired.
+// Cookie sessions forward Neon Auth's own cookies (relayed by the Worker), so
+// every protected request re-validates with the Auth server, cached briefly.
+// The desktop app authenticates with a long-lived device token (Bearer,
+// stored hashed in public.device_sessions).
 
-import { clearCookie, parseCookies, serializeCookie, type Env } from './http';
-import { auth, type SbSession, type SbUser } from './supabase';
-
-export const AT_COOKIE = 'sb_at';
-export const RT_COOKIE = 'sb_rt';
-const REFRESH_MAX_AGE = 60 * 60 * 24 * 30;
+import { b64url, hex, type Env } from './http';
+import { getAuthSession, neonAuthCookies, type AuthUser } from './auth';
+import { one, sql } from './neon';
 
 export interface Session {
-  user: SbUser;
+  user: AuthUser;
   token: string;
-  /** Set-Cookie headers to attach to the response (only when the session was refreshed). */
+  /** Set-Cookie headers to attach to the response (only when refreshed). */
   setCookies: string[];
-}
-
-export const isSecure = (url: URL): boolean => url.protocol === 'https:';
-
-export function sessionCookies(s: SbSession, url: URL): string[] {
-  const secure = isSecure(url);
-  return [
-    serializeCookie(AT_COOKIE, s.access_token, { maxAge: Math.min(s.expires_in || 3600, 3600), secure }),
-    serializeCookie(RT_COOKIE, s.refresh_token, { maxAge: REFRESH_MAX_AGE, secure, path: '/' }),
-  ];
-}
-
-export function clearSessionCookies(url: URL): string[] {
-  const secure = isSecure(url);
-  return [clearCookie(AT_COOKIE, secure), clearCookie(RT_COOKIE, secure)];
-}
-
-// Short-lived cache of validated tokens, so one page load (many API calls) costs one GoTrue call.
-const verified = new Map<string, { user: SbUser; until: number }>();
-
-async function verifyToken(env: Env, token: string): Promise<SbUser | null> {
-  const hit = verified.get(token);
-  if (hit && hit.until > Date.now()) return hit.user;
-  const r = await auth<SbUser>(env, 'user', { token });
-  if (!r.ok || !r.data || !r.data.id) {
-    verified.delete(token);
-    return null;
-  }
-  if (verified.size > 500) verified.clear();
-  verified.set(token, { user: r.data, until: Date.now() + 20_000 });
-  return r.data;
-}
-
-export async function getSession(req: Request, env: Env, url: URL): Promise<Session | null> {
-  const cookies = parseCookies(req);
-  const at = cookies[AT_COOKIE];
-  if (at) {
-    const user = await verifyToken(env, at);
-    if (user) return { user, token: at, setCookies: [] };
-  }
-  const rt = cookies[RT_COOKIE];
-  if (!rt) return null;
-  const r = await auth<SbSession>(env, 'token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: rt } });
-  if (!r.ok || !r.data || !r.data.access_token) return null;
-  const user = r.data.user ?? (await verifyToken(env, r.data.access_token));
-  if (!user) return null;
-  return { user, token: r.data.access_token, setCookies: sessionCookies(r.data, url) };
-}
-
-/** Bearer-token variant for the desktop app (no cookies, no CSRF surface). */
-export async function getBearerSession(req: Request, env: Env): Promise<Session | null> {
-  const h = req.headers.get('authorization') || '';
-  const m = /^Bearer\s+([A-Za-z0-9._-]{20,4096})$/.exec(h);
-  if (!m) return null;
-  const user = await verifyToken(env, m[1]);
-  return user ? { user, token: m[1], setCookies: [] } : null;
 }
 
 export function adminEmails(env: Env): string[] {
@@ -81,25 +23,85 @@ export function adminEmails(env: Env): string[] {
     .filter(Boolean);
 }
 
-/**
- * Server-side admin gate: allow-listed email AND a confirmed address. The
- * database enforces the same rule independently (public.is_admin()).
- */
-export function isAdmin(env: Env, user: SbUser): boolean {
+/** Server-side admin gate: the signed-in email must be on the allow-list. */
+export function isAdmin(env: Env, user: AuthUser): boolean {
   const email = (user.email || '').toLowerCase();
-  const confirmed = Boolean(user.email_confirmed_at || user.confirmed_at);
-  return Boolean(email) && confirmed && adminEmails(env).includes(email);
+  return Boolean(email) && adminEmails(env).includes(email);
 }
 
-export function publicUser(env: Env, user: SbUser) {
-  const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const str = (v: unknown) => (typeof v === 'string' && v ? v.slice(0, 200) : null);
-  const avatar = str(meta.avatar_url) || str(meta.picture);
+export function publicUser(env: Env, user: AuthUser) {
+  const avatar = typeof user.image === 'string' ? user.image : '';
   return {
     id: user.id,
     email: user.email || '',
-    name: str(meta.full_name) || str(meta.name),
-    avatarUrl: avatar && avatar.startsWith('https://') ? avatar : null,
+    name: user.name || null,
+    avatarUrl: avatar.startsWith('https://') ? avatar.slice(0, 500) : null,
     isAdmin: isAdmin(env, user),
   };
+}
+
+export async function getSession(req: Request, env: Env, _url: URL): Promise<Session | null> {
+  const cookie = neonAuthCookies(req.headers.get('cookie'));
+  if (!cookie) return null;
+  const s = await getAuthSession(env, cookie);
+  return s ? { user: s.user, token: cookie, setCookies: [] } : null;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+}
+
+/** Bearer-token variant for the desktop app (device token, no cookies). */
+export async function getBearerSession(req: Request, env: Env): Promise<Session | null> {
+  const m = /^Bearer\s+([A-Za-z0-9._-]{20,4096})$/.exec(req.headers.get('authorization') || '');
+  if (!m) return null;
+  const row = await one<{ id: string; email: string; display_name: string | null; avatar_url: string | null }>(
+    env,
+    `with s as (
+       update public.device_sessions set last_used_at = now()
+        where token_hash = $1 and revoked_at is null
+        returning user_id
+     )
+     select p.id, p.email, p.display_name, p.avatar_url
+       from s join public.profiles p on p.id = s.user_id`,
+    [await sha256Hex(m[1])],
+  );
+  if (!row) return null;
+  return {
+    user: { id: row.id, email: row.email, name: row.display_name, image: row.avatar_url, emailVerified: true },
+    token: m[1],
+    setCookies: [],
+  };
+}
+
+/** Mirror a Neon Auth user into public.profiles (the app schema's identity row). */
+export async function syncProfile(env: Env, user: AuthUser): Promise<void> {
+  await sql(
+    env,
+    `insert into public.profiles (id, email, display_name, avatar_url, last_sign_in_at)
+     values ($1, $2, $3, $4, now())
+     on conflict (id) do update set
+       email = excluded.email,
+       display_name = coalesce(excluded.display_name, profiles.display_name),
+       avatar_url = coalesce(excluded.avatar_url, profiles.avatar_url),
+       last_sign_in_at = now()`,
+    [user.id, user.email, user.name ?? null, user.image ?? null],
+  );
+}
+
+/** Mint a long-lived device token for the desktop app; only its hash is stored. */
+export async function createDeviceToken(env: Env, userId: string, deviceName: string | null): Promise<string> {
+  const token = `fnxd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+  await sql(env, 'insert into public.device_sessions (user_id, token_hash, device_name) values ($1, $2, $3)', [
+    userId,
+    await sha256Hex(token),
+    deviceName,
+  ]);
+  return token;
+}
+
+export async function revokeDeviceToken(env: Env, token: string): Promise<void> {
+  await sql(env, 'update public.device_sessions set revoked_at = now() where token_hash = $1 and revoked_at is null', [
+    await sha256Hex(token),
+  ]);
 }

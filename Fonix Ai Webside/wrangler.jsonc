@@ -22,14 +22,14 @@
   // "r2_buckets": [
   //   { "binding": "RELEASES", "bucket_name": "fonix-releases" }
   // ],
-  // Public, non-secret configuration. No keys are committed: the Supabase
-  // publishable key is set once at deploy time with
-  //   npx wrangler secret put SUPABASE_PUBLISHABLE_KEY
-  // (it is a public client key by design; RLS protects the data). Secrets:
-  // SUPABASE_PUBLISHABLE_KEY, APP_TICKET_KEY, UPDATE_SIGNING_KEY.
+  // Public, non-secret configuration. Secrets are set once at deploy time with
+  //   npx wrangler secret put <NAME>
+  // Secrets: DATABASE_URL (pooled Neon Postgres connection string),
+  // APP_TICKET_KEY (base64, 32 random bytes; encrypts app sign-in tickets),
+  // UPDATE_SIGNING_KEY (base64 PKCS#8 Ed25519 private key for update metadata).
   "vars": {
     "ADMIN_EMAILS": "sachinsap20@gmail.com",
-    "SUPABASE_URL": "https://iwtlrnphymficpicjohl.supabase.co",
+    "NEON_AUTH_BASE_URL": "https://ep-polished-water-bdaxm9qg.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth",
     "UPDATE_KEY_ID": "k1"
   }
   // Optional secret (set with `npx wrangler secret put UPDATE_SIGNING_KEY`):

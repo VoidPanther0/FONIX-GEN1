@@ -16,7 +16,7 @@
 //   2. server ke jawab ka `Date` header
 // aur expiry ka hisaab "PC ka waqt + farq" par hota hai.
 //
-// SECURITY par asar nahi: asal pehra server par hai — Supabase har token ka
+// SECURITY par asar nahi: asal pehra server par hai - Neon Auth har token ka
 // dastakhat aur expiry apni ghari se jaanchta hai. Ye check sirf sahulat hai
 // ("refresh kab karna hai"); farq ghalat bhi ho jaye to zyada se zyada ek
 // bekaar refresh ya server ka ek "dobara token lao" jawab.

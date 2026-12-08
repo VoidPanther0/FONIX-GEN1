@@ -1,15 +1,23 @@
 # Fonix
 
-Windows desktop AI assistant. Voice, chat, memory, computer-use, gesture control and more, running as an Electron app.
+Fonix is an AI-first personal assistant: a Windows desktop app (Electron shell + React/Vite UI), a separate Astro website, and a Neon Postgres backend integration.
 
-## Run (Electron)
+## Layout
+
+- `Fonix/`: application code (Electron main process, IPC, services, React desktop UI in `Fonix/Desktop UI`).
+- `resources/`: Python voice/computer-use engines and the bundled Python runtimes and media.
+- `Fonix Ai Webside/`: the Astro marketing site and its Cloudflare Worker API.
+- `scripts/`: build, test and helper scripts.
+- `docs/`: project documentation.
+
+## Run the desktop app
 
 ```
 npm install
 npm start
 ```
 
-Or double-click `Fonix-Launcher.bat`. `npm start` runs a production Vite build of `Fonix/Desktop UI` (`npm run build:ui`) and then launches Electron, which loads the built UI. No exe needed; re-run `npm start` after UI changes.
+`npm start` builds the React UI (`Fonix/Desktop UI`) with Vite and then launches Electron, which serves the built UI over `http://127.0.0.1:45678`. Re-run it after UI changes. `Fonix-Launcher.bat` offers the same steps as a menu (install, run, website).
 
 ## Build the Windows installer
 
@@ -17,20 +25,38 @@ Or double-click `Fonix-Launcher.bat`. `npm start` runs a production Vite build o
 npm run build:win
 ```
 
-Output goes to `release/`. CI builds it too (`.github/workflows`).
+Output goes to `release/`. CI builds it too (`.github/workflows/build-windows-installer.yml`).
 
-## Docs
+## Tests
 
-- [`docs/FEATURES.md`](docs/FEATURES.md): what every file and screen does, feature by feature.
-- [`AGENTS.md`](AGENTS.md): guide for AI agents working in this repo.
+```
+npm test
+```
 
-## Layout
+Runs the repository smoke checks (JS syntax, packaged resources, Python runtimes and engines) plus the unit suites in `Fonix/services/*.test.js` and the voice-engine Python tests.
 
-- `Fonix/`: application code (Electron main process, services, React desktop UI in `Fonix/Desktop UI`).
-- `resources/`: runtime resources (voice engine, computer-use, Python runtimes, media).
-- `scripts/`: build and helper scripts.
-- `docs/`: project documentation.
-- `.github/`: CI workflows.
+## Neon database
+
+Neon Postgres is the primary database direction. The integration lives in `Fonix/services/neon/` and reads the `NEON_*` / `DATABASE_URL*` variables from the root `.env` (never commit it). The website Worker backend uses the same Neon project: its schema is in `Fonix Ai Webside/neon/migrations/` and sign-in is Neon Auth (Managed Better Auth), proxied by the Worker.
+
+```
+npm run neon:migrate   # apply versioned SQL from both migrations folders (direct URL)
+npm run neon:smoke     # exercise every configured Neon service end to end
+```
+
+The app uses the pooled `DATABASE_URL`; migrations and dumps use `DATABASE_URL_UNPOOLED`. Run migrations and smoke tests only against a disposable/test branch - never production data.
+
+## Website
+
+```
+cd "Fonix Ai Webside"
+npm install
+npm run build            # Astro production build -> dist/
+npm run typecheck:worker # Cloudflare Worker TypeScript check
+npm run deploy           # astro build && wrangler deploy
+```
+
+Docs: [`docs/FEATURES.md`](docs/FEATURES.md), [`AGENTS.md`](AGENTS.md), [`roadmap.md`](roadmap.md).
 
 ---
 

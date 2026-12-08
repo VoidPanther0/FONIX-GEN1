@@ -9,7 +9,7 @@
 //  user ne kaun sa engine chuna — sab renderer ke paas hai (Awareness ka
 //  dimaagh bhi wahin se call karta hai: src/lib/awareness/brain.ts).
 //
-//  Token ko main process mein dobara banana khatarnak hota: Supabase ka refresh
+//  Token ko main process mein dobara banana khatarnak hota: device token sirf
 //  token har dafa badalta hai, aur do jagah se refresh poori sign-in tor deta
 //  hai. Is liye main sirf DARKHWAST bhejta hai, call renderer karta hai.
 //

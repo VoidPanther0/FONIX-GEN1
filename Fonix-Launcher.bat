@@ -136,12 +136,12 @@ goto run
 :website
 call :check_node
 if errorlevel 1 goto menu
-if not exist "Stonic AI WEBSIDE\package.json" (
-  echo [ERROR] "Stonic AI WEBSIDE" folder not found.
+if not exist "Fonix Ai Webside\package.json" (
+  echo [ERROR] "Fonix Ai Webside" folder not found.
   pause
   goto menu
 )
-pushd "Stonic AI WEBSIDE"
+pushd "Fonix Ai Webside"
 if not exist node_modules call npm install
 call npm run dev
 popd

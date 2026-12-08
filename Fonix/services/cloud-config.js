@@ -1,65 +1,29 @@
 'use strict';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Supabase project config for the desktop app.
+// Retired cloud config.
 //
-// No key is committed to git. Values are resolved in this order:
-//   1. process.env.FONIX_SUPABASE_URL / FONIX_SUPABASE_ANON_KEY  (dev: root .env)
-//   2. Fonix/config/supabase.json                                (generated for builds)
-//   3. empty string — callers degrade gracefully (cloud features stay off)
+// The app used to read a Supabase project (URL + publishable key) from
+// FONIX_SUPABASE_* or Fonix/config/supabase.json. Account, licence, plans,
+// telemetry and updates now go through the Fonix website Worker backed by Neon
+// Postgres - see services/local-api.js for the API base and request helper,
+// and services/neon/ for the direct Neon integration.
 //
-// The Supabase "publishable" key is a public client key by design (it ships in
-// the app). User data is protected by RLS, never by hiding this key. A
-// service_role / secret key must NEVER be placed here.
+// The functions stay so older callers degrade gracefully (empty value = that
+// cloud feature is off) instead of crashing.
+//
+// @deprecated use services/local-api.js (getApiBase / workerRequest).
 // ─────────────────────────────────────────────────────────────────────────────
 
-const fs = require('fs');
-const path = require('path');
-
-const CONFIG_FILE = process.env.FONIX_SUPABASE_CONFIG
-  || path.join(__dirname, '..', 'config', 'supabase.json');
-
-let fileConfig;
-function fromFile() {
-  if (fileConfig !== undefined) return fileConfig;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    fileConfig = parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    fileConfig = {};
-  }
-  return fileConfig;
-}
-
-function normalizeUrl(value) {
-  return String(value || '').trim().replace(/\/+$/, '');
-}
-
-function supabaseUrl() {
-  return normalizeUrl(process.env.FONIX_SUPABASE_URL || fromFile().url);
-}
-
-function supabaseAnonKey() {
-  return String(process.env.FONIX_SUPABASE_ANON_KEY || fromFile().anonKey || '').trim();
-}
-
-function isConfigured() {
-  return Boolean(supabaseUrl() && supabaseAnonKey());
-}
-
-/** Realtime WebSocket URL used by the phone-remote relay. Empty when unconfigured. */
-function supabaseRealtimeUrl() {
-  const base = supabaseUrl();
-  if (!base) return '';
-  const ws = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
-  const key = supabaseAnonKey();
-  return `${ws}/realtime/v1/websocket?vsn=1.0.0${key ? `&apikey=${encodeURIComponent(key)}` : ''}`;
-}
+function supabaseUrl() { return ''; }
+function supabaseAnonKey() { return ''; }
+function isConfigured() { return false; }
+function supabaseRealtimeUrl() { return ''; }
 
 module.exports = {
   supabaseUrl,
   supabaseAnonKey,
   isConfigured,
   supabaseRealtimeUrl,
-  configFile: CONFIG_FILE,
+  configFile: null,
 };

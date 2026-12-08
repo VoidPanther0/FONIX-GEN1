@@ -1,15 +1,15 @@
 'use strict';
 
-// Phone -> PC remote control, relayed through Supabase Realtime (broadcast) on the
-// signed-in user's own private channel `remote-<userId>` (the same channel the
-// Settings -> Fonix Remote screen uses; access is limited to that account by the
-// policies in supabase/remote-link.sql). Listens only while the user is signed in;
-// every new phone must be approved on the PC, and a session stops after IDLE_MS
-// without commands. Event name `rc` is separate from the call/presence events.
+// Phone -> PC remote control.
+//
+// The relay used to run on Supabase Realtime (broadcast on the user's private
+// `remote-<userId>` channel). That backend is retired, so the transport is
+// disabled: the approval, command and screen-frame logic below is kept intact
+// for the Neon-backed relay (/api/remote/*) when it ships. Until then start()
+// returns false and Settings shows the feature as unavailable. Event name `rc`
+// stays separate from the call/presence events.
 
 const { ipcMain, BrowserWindow, nativeImage } = require('electron');
-const WebSocket = require('ws');
-const { supabaseRealtimeUrl } = require('./cloud-config');
 
 const IDLE_MS = 30 * 60 * 1000;
 const FRAME_WIDTH = 800;
@@ -24,17 +24,18 @@ const ALLOWED_MODS = new Set(['control', 'shift', 'alt', 'command']);
 let state = null; // { ws, topic, ref, hb, idle, approved, watching, frameTimer }
 let getSession = null;
 let autoTimer = null;
+// "Stop" in Settings must stay stopped: without this the 30 s reconnect timer
+// opened the socket again right after the user switched remote control off.
+let stoppedByUser = false;
 
 function send(frame) {
-  if (state && state.ws && state.ws.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(frame));
+  // Transport disabled until the Neon relay ships; frames are dropped.
+  void frame;
 }
 
 function emit(obj) {
-  if (!state) return;
-  send({
-    topic: state.topic, event: 'broadcast', ref: String(++state.ref),
-    payload: { type: 'broadcast', event: 'rc', payload: obj },
-  });
+  // Transport disabled until the Neon relay ships.
+  void obj;
 }
 
 
@@ -136,45 +137,17 @@ function stop() {
   const s = state;
   state = null;
   clearInterval(s.hb); clearInterval(s.idle); clearInterval(s.frameTimer);
-  try { s.ws.close(); } catch { /* already closed */ }
-}
-
-function userIdFromToken(token) {
-  try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).sub || null; } catch { return null; }
 }
 
 async function start(getWindow) {
   if (state) return true;
+  if (stoppedByUser) return false;
   const sess = getSession ? await getSession() : null;
-  const token = sess && sess.access_token;
-  const uid = token && userIdFromToken(token);
-  if (!uid) return false;
-  const topic = 'realtime:remote-' + uid;
-  const wsUrl = supabaseRealtimeUrl();
-  if (!wsUrl) return false;
-  const ws = new WebSocket(wsUrl);
-  state = { ws, topic, ref: 1, approved: false, asking: false, watching: false, lastSeen: Date.now() };
-  const mine = state;
-  ws.on('open', () => {
-    send({
-      topic, event: 'phx_join', ref: '1', join_ref: '1',
-      payload: { access_token: token, config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true } },
-    });
-    mine.hb = setInterval(() => send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++mine.ref) }), 25000);
-    mine.idle = setInterval(() => { if (Date.now() - mine.lastSeen > IDLE_MS) stop(); }, 60000);
-    mine.frameTimer = setInterval(() => { if (mine.watching) sendFrame(); }, 1000);
-  });
-  ws.on('message', (raw) => {
-    try {
-      const f = JSON.parse(raw.toString());
-      if (f.event === 'broadcast' && f.payload && f.payload.event === 'rc' && f.payload.payload) {
-        onMessage(f.payload.payload, getWindow);
-      }
-    } catch { /* ignore malformed frames */ }
-  });
-  ws.on('close', () => { if (state === mine) stop(); });
-  ws.on('error', (e) => console.warn('[Remote] socket error:', e && e.message));
-  return true;
+  if (!sess || !sess.access_token) return false;
+  // The Neon-backed relay (/api/remote/*) is not implemented yet: stay off
+  // instead of connecting to the retired Supabase Realtime endpoint.
+  void getWindow;
+  return false;
 }
 
 function registerRemoteControlHandlers({ getMainWindow, getSession: gs } = {}) {
@@ -182,10 +155,13 @@ function registerRemoteControlHandlers({ getMainWindow, getSession: gs } = {}) {
   // Keep a listener up while signed in; stop() clears it and the next tick reconnects.
   autoTimer = setInterval(() => { if (!state) start(getMainWindow).catch(() => {}); }, 30000);
   setTimeout(() => start(getMainWindow).catch(() => {}), 8000);
-  ipcMain.handle('remote-control-start', async () => ({ success: await start(getMainWindow) }));
-  ipcMain.handle('remote-control-stop', async () => { stop(); return { success: true }; });
+  ipcMain.handle('remote-control-start', async () => {
+    stoppedByUser = false;
+    return { success: await start(getMainWindow) };
+  });
+  ipcMain.handle('remote-control-stop', async () => { stoppedByUser = true; stop(); return { success: true }; });
   ipcMain.handle('remote-control-status', async () => ({
-    success: true, active: !!state, approved: !!(state && state.approved),
+    success: true, active: !!state, approved: !!(state && state.approved), enabled: !stoppedByUser,
   }));
 }
 

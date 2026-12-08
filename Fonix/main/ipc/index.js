@@ -81,7 +81,7 @@ function registerDomainHandlers({ getMediaDir } = {}) {
   registerWeatherHandlers();
   // Settings → Tutorials: app ke saath aane wali videos (bahar ke player mein kholna).
   registerTutorialHandlers({ getMediaDir });
-  // Phone -> PC remote control (Supabase Realtime relay, off by default).
+  // Phone -> PC remote control (relay disabled until the Neon relay ships, off by default).
   registerRemoteControlHandlers({ getMainWindow: () => _mainWindow, getSession: () => require('./app-handlers').ensureFreshSession() });
   // Agent Town: subagent profiles + runs, user ki apni keys par.
   registerSubagentHandlers({ getSubagentManager: () => _subagentManager });

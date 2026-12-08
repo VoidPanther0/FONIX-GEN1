@@ -3,6 +3,10 @@
 // Apply SQL migrations for the Neon integration (Lakebase Postgres).
 // Uses the DIRECT connection string: pooled connections are for app traffic.
 //
+// Applies both migration folders, tracked in _fonix_neon_migrations:
+//   Fonix/services/neon/migrations        desktop app services
+//   Fonix Ai Webside/neon/migrations      website Worker backend
+//
 //   npm run neon:migrate
 
 const fs = require('fs');
@@ -11,7 +15,11 @@ const { Client } = require('pg');
 
 try { require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true }); } catch { /* optional */ }
 
-const MIGRATIONS_DIR = path.join(__dirname, '..', 'Fonix', 'services', 'neon', 'migrations');
+const ROOT = path.join(__dirname, '..');
+const MIGRATIONS = [
+  { dir: path.join(ROOT, 'Fonix', 'services', 'neon', 'migrations'), prefix: '' },
+  { dir: path.join(ROOT, 'Fonix Ai Webside', 'neon', 'migrations'), prefix: 'website/' },
+];
 
 async function main() {
   const raw = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || '';
@@ -27,22 +35,26 @@ async function main() {
     const applied = new Set(
       (await client.query('select version from _fonix_neon_migrations')).rows.map((row) => row.version)
     );
-    const files = fs.readdirSync(MIGRATIONS_DIR).filter((file) => file.endsWith('.sql')).sort();
-    for (const file of files) {
-      if (applied.has(file)) {
-        console.log(`[neon-migrate] skip ${file}`);
-        continue;
-      }
-      console.log(`[neon-migrate] apply ${file}`);
-      const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
-      await client.query('begin');
-      try {
-        await client.query(sql);
-        await client.query('insert into _fonix_neon_migrations (version) values ($1)', [file]);
-        await client.query('commit');
-      } catch (error) {
-        await client.query('rollback');
-        throw error;
+    for (const { dir, prefix } of MIGRATIONS) {
+      if (!fs.existsSync(dir)) continue;
+      const files = fs.readdirSync(dir).filter((file) => file.endsWith('.sql')).sort();
+      for (const file of files) {
+        const version = prefix + file;
+        if (applied.has(version)) {
+          console.log(`[neon-migrate] skip ${version}`);
+          continue;
+        }
+        console.log(`[neon-migrate] apply ${version}`);
+        const sql = fs.readFileSync(path.join(dir, file), 'utf8');
+        await client.query('begin');
+        try {
+          await client.query(sql);
+          await client.query('insert into _fonix_neon_migrations (version) values ($1)', [version]);
+          await client.query('commit');
+        } catch (error) {
+          await client.query('rollback');
+          throw error;
+        }
       }
     }
     console.log('[neon-migrate] up to date');

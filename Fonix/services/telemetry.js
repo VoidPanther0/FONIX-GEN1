@@ -60,7 +60,7 @@ const DEFAULT_ENDPOINT = () => `${getApiBase()}/api/telemetry/app-open`;
 // Kaam ka hisaab alag darwaze par: purana `track-app-open` har anjaan event ko
 // "app khuli" samajh leta — galti se bhi wahan na jaye.
 const DEFAULT_RUNS_ENDPOINT = () => `${getApiBase()}/api/telemetry/runs`;
-// Onboarding ke qadam — apna darwaza (website: supabase/onboarding-funnel.sql).
+// Onboarding ke qadam - apna darwaza (website: Neon function fonix_ingest_onboarding).
 const DEFAULT_STEPS_ENDPOINT = () => `${getApiBase()}/api/telemetry/onboarding`;
 
 const SEND_TIMEOUT_MS   = 8000;   // is se lamba intezar karne ka koi faida nahi

@@ -1,3 +1,5 @@
+> **Backend migration (Dec 2026):** the website Worker and desktop app now use Neon Postgres + Neon Auth instead of Supabase. Rows below that mention Supabase describe earlier behavior; the current schema is `Fonix Ai Webside/neon/migrations/0001_fonix_schema.sql`. The phone-remote relay still needs a Neon redesign.
+
 | File path | What it does | Added in Fonix? · UI or automatic · how it works |
 |---|---|---|
 | `Fonix/main.js` | Electron main process entry: creates the window, tray, local UI server and starts every background service. | Added in Fonix: Yes · Automatic (background) · starts on app launch; enforces a single instance, serves the UI over local HTTP port 45678, builds the service managers, registers IPC, handles tray, hide-to-background, quit (Face Lock aware), start-with-Windows quiet launch and the staged updater · [details](#sachin-main-js) |
@@ -5,7 +7,7 @@
 | `Fonix/main/bootstrap/stonic-bootstrap.js` | Creates the user's `Documents/Stonic Data` folder with default SOUL.md and MEMORY.md on first run. | Added in Fonix: Yes · Automatic (background) · runs at startup (`ensureStonicDirectories`); never overwrites existing files · [details](#sachin-main-bootstrap-stonic-bootstrap-js) |
 | `Fonix/main/shared/paths.js` | One place that lists where app data files live (notes, chats, keys, history...). | Added in Fonix: Yes · Automatic (background) · `createPaths(app)` returns functions giving file paths under userData / Documents · [details](#sachin-main-shared-paths-js) |
 | `Fonix/main/ipc/index.js` | Hub that registers all IPC handler modules and holds shared references (window and managers). | Added in Fonix: Yes · Automatic (background) · `registerDomainHandlers` runs before the window exists; managers are set later via setX/getX · [details](#sachin-main-ipc-index-js) |
-| `Fonix/main/ipc/app-handlers.js` | Local account, settings and app-data backend (login, notes, chats, API tokens, MCP, payments) that replaces the old hosted service. | Added in Fonix: Partial · UI (Login screen, Settings, Notes/Tasks/Chat pages, Onboarding) + Automatic (background) · renderer calls IPC; data saved as JSON in userData and mirrored to Supabase when signed in · [details](#sachin-main-ipc-app-handlers-js) |
+| `Fonix/main/ipc/app-handlers.js` | Local account, settings and app-data backend (login, notes, chats, API tokens, MCP, payments) that replaces the old hosted service. | Added in Fonix: Partial · UI (Login screen, Settings, Notes/Tasks/Chat pages, Onboarding) + Automatic (background) · renderer calls IPC; data saved as JSON in userData and mirrored to the Fonix website API (Neon) when signed in · [details](#sachin-main-ipc-app-handlers-js) |
 | `Fonix/main/ipc/awareness-handlers.js` | IPC for Awareness: turns screen/activity sensing on or off and gives snapshots. | Added in Fonix: Yes · UI (Settings: Proactive Presence / Awareness toggle) + Automatic (background) · renderer calls `awareness:*`; events come back on `awareness:event` · [details](#sachin-main-ipc-awareness-handlers-js) |
 | `Fonix/main/ipc/computer-handlers.js` | IPC for computer-use: lets the AI run tasks that control the PC (Agent S3 sidecar). | Added in Fonix: Yes · UI (voice command / takeover HUD)  · assistant starts a `computer:run` task; progress returns on `computer:event` · [details](#sachin-main-ipc-computer-handlers-js) |
 | `Fonix/main/ipc/facelock-handlers.js` | IPC for Face Lock: unlock the app by face or PIN. | Added in Fonix: Yes · UI (Settings → Profile → Face Lock, lock screen) · camera face print sent to main, which decides; only the main window may call it · [details](#sachin-main-ipc-facelock-handlers-js) |
@@ -238,18 +240,18 @@
 
 <a id="sachin-preload-js"></a>
 ### `Fonix/preload.js`
-- Uses contextBridge to expose `electronAPI` and `stonic`; renderer has no Node access.
-- Holds a generated allowlist (`INVOKE_CHANNELS` etc.) between `@generated-ipc-allowlist` markers; unknown channels return a 'No handler registered' style error.
+- Uses contextBridge to expose `electronAPI`; renderer has no Node access.
+- Holds a hand-maintained allowlist (`INVOKE_CHANNELS`) between `@generated-ipc-allowlist` markers; unknown channels return a 'No handler registered' style error.
 - Forwards calls to the IPC trace when tracing is on; also exposes webFrame zoom helpers.
-- Every UI screen depends on it; any new IPC channel must be added to the allowlist (`npm run ipc:allowlist`).
-- Complete. Note: its comments mention an `electron/` folder and npm scripts that may not exist in this repo layout; verify before relying on them.
+- Every UI screen depends on it; any new IPC channel must be added to the allowlist in the same change.
+- Complete.
 
 <a id="sachin-main-bootstrap-stonic-bootstrap-js"></a>
 ### `Fonix/main/bootstrap/stonic-bootstrap.js`
 - Writes default persona (`SOUL.md`, a 'Loyal Butler') and `MEMORY.md` if missing.
 - Exports `getStonicBootstrapDir` and `getStonicMemoryDir` used by app-handlers and memory code.
 - Called from main.js.
-- Complete. Folder is still named 'Stonic Data' (not renamed to Fonix).
+- Complete. Folder is `Documents/Fonix Data` (the old `Stonic Data` folder is merged into it once at startup).
 
 <a id="sachin-main-shared-paths-js"></a>
 ### `Fonix/main/shared/paths.js`

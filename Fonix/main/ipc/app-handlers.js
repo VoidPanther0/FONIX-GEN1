@@ -8,9 +8,9 @@
 // (notes, chats, tasks, tokens, settings, window controls, ...). This module
 // re-implements that block locally:
 //
-//   - account/login now uses the user's Supabase project (email + password),
-//   - data lives in userData JSON files (fast, offline) and is mirrored to
-//     Supabase when a session exists,
+//   - account/login goes through the Fonix website Worker (Neon Auth + device token),
+//   - data lives in userData JSON files (fast, offline) and is mirrored to the
+//     website API when a session exists,
 //   - everything else is a small, safe local implementation.
 //
 // It is registered once from main.js after the domain handlers, and only
@@ -24,7 +24,6 @@ const os = require('os');
 
 const { createPaths } = require('../shared/paths');
 const keyStore = require('../../services/key-store');
-const { supabaseUrl, supabaseAnonKey } = require('../../services/cloud-config');
 const { createChatStore } = require('../../services/chat-store');
 const { profileFromAuth } = require('../../services/account-profile');
 const { getApiBase, workerRequest } = require('../../services/local-api');
@@ -44,9 +43,6 @@ function machineId() {
   return machineIdPromise;
 }
 
-const SUPABASE_URL = supabaseUrl();
-const SUPABASE_KEY = supabaseAnonKey();
-
 let mainWindowGetter = () => null;
 let session = null;
 let sessionLoaded = false;
@@ -58,6 +54,10 @@ const asObject = (value, fallback = {}) => (value && typeof value === 'object' &
 const asArray = (value, fallback = []) => (Array.isArray(value) ? value : fallback);
 
 function sessionPath() {
+  return path.join(app.getPath('userData'), 'fonix-session.json');
+}
+
+/** Older builds wrote supabase-session.json: read it once so nobody is signed out. */function legacySessionPath() {
   return path.join(app.getPath('userData'), 'supabase-session.json');
 }
 
@@ -68,7 +68,15 @@ function loadSession() {
     const parsed = JSON.parse(fs.readFileSync(sessionPath(), 'utf8'));
     session = parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
-    session = null;
+    try {
+      const old = JSON.parse(fs.readFileSync(legacySessionPath(), 'utf8'));
+      if (old && typeof old === 'object') {
+        session = old;
+        persistSession(old);
+      } else session = null;
+    } catch {
+      session = null;
+    }
   }
   return session;
 }
@@ -80,7 +88,7 @@ function persistSession(next) {
     fs.mkdirSync(path.dirname(sessionPath()), { recursive: true });
     fs.writeFileSync(sessionPath(), JSON.stringify(next, null, 2), 'utf8');
   } catch (error) {
-    console.warn('[Auth] Could not save the Supabase session:', error && error.message);
+    console.warn('[Auth] Could not save the session:', error && error.message);
   }
 }
 
@@ -93,37 +101,6 @@ function clearSession() {
   }
   sessionLoaded = true;
   try { fs.rmSync(sessionPath(), { force: true }); } catch { /* best effort */ }
-}
-
-async function sbFetch(pathname, { method = 'GET', body, token, headers = {} } = {}) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) {
-    const error = new Error('Supabase is not configured. Set FONIX_SUPABASE_URL and FONIX_SUPABASE_ANON_KEY in .env.');
-    error.status = 503;
-    throw error;
-  }
-  const response = await fetch(SUPABASE_URL + pathname, {
-    method,
-    headers: {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${token || SUPABASE_KEY}`,
-      'Content-Type': 'application/json',
-      ...headers,
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-
-  const text = await response.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-
-  if (!response.ok) {
-    const message = (data && (data.error_description || data.msg || data.message || data.error)) || `Supabase ${response.status}`;
-    const error = new Error(String(message));
-    error.status = response.status;
-    error.data = data;
-    throw error;
-  }
-  return data;
 }
 
 function sessionFromAuthResponse(data) {
@@ -146,7 +123,7 @@ function refreshSession() {
 async function doRefreshSession() {
   const current = loadSession();
   if (!current || !current.refresh_token) throw new Error('No refresh token.');
-  // Through the website Worker; the app never calls Supabase auth itself.
+  // Through the website Worker; the app never calls the auth server directly.
   const r = await workerRequest('/api/auth/app/refresh', { method: 'POST', body: { refresh_token: current.refresh_token } });
   if (!r.ok) {
     const error = new Error((r.data && r.data.message) || r.error || 'Session refresh failed.');
@@ -178,7 +155,7 @@ async function ensureFreshSession() {
     return await refreshSession();
   } catch (error) {
     console.warn('[Auth] Session refresh failed:', error && error.message);
-    // Supabase explicitly rejected the refresh token (revoked / reused / expired): the stored
+    // The server explicitly rejected the token (revoked / expired): the stored
     // session can never work again, so sign out instead of looping on a dead login.
     // Offline or 5xx errors keep the session so the user is not logged out by a bad connection.
     if (error && (error.status === 400 || error.status === 401 || error.status === 403)) {
@@ -193,11 +170,8 @@ async function fetchProfileRow() {
   const current = await ensureFreshSession();
   if (!current || !current.user || !current.user.id) return null;
   try {
-    const rows = await sbFetch(
-      `/rest/v1/profiles?id=eq.${encodeURIComponent(current.user.id)}&select=*`,
-      { token: current.access_token }
-    );
-    return Array.isArray(rows) ? rows[0] || null : rows;
+    const r = await workerRequest('/api/me/profile', { token: current.access_token });
+    return r.ok && r.data ? (r.data.profile || null) : null;
   } catch (error) {
     console.warn('[Auth] Profile fetch failed:', error && error.message);
     return null;
@@ -260,13 +234,8 @@ async function updateProfileRow(patch) {
   const current = await ensureFreshSession();
   if (!current || !current.user || !current.user.id) return false;
   try {
-    await sbFetch(`/rest/v1/profiles?id=eq.${encodeURIComponent(current.user.id)}`, {
-      method: 'PATCH',
-      token: current.access_token,
-      headers: { Prefer: 'return=minimal' },
-      body: patch,
-    });
-    return true;
+    const r = await workerRequest('/api/me/profile', { method: 'PATCH', token: current.access_token, body: patch });
+    return r.ok;
   } catch (error) {
     console.warn('[Auth] Profile update failed:', error && error.message);
     return false;
@@ -277,13 +246,8 @@ async function upsertAppData(kind, id, payload) {
   const current = await ensureFreshSession();
   if (!current || !current.user || !current.user.id) return false;
   try {
-    await sbFetch('/rest/v1/app_data?on_conflict=user_id,kind,id', {
-      method: 'POST',
-      token: current.access_token,
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: { user_id: current.user.id, kind, id, payload, updated_at: nowIso() },
-    });
-    return true;
+    const r = await workerRequest('/api/me/app-data', { method: 'POST', token: current.access_token, body: { kind, id, payload } });
+    return r.ok;
   } catch {
     return false;
   }
@@ -335,7 +299,7 @@ function friendlyAuthError(error) {
 }
 
 // ── Google sign-in through the Fonix website ────────────────────────────────
-// The app never talks to Supabase auth. Flow: open ${base}/api/auth/app/start in the system
+// The app never talks to the auth server directly. Flow: open ${base}/api/auth/app/start in the system
 // browser -> Google -> the site hands control back with fonix://auth?ticket=..&state=.. ->
 // handleAuthDeepLink() checks state and trades ticket+verifier for a session at the Worker.
 const LOGIN_TTL_MS = 10 * 60 * 1000;
@@ -417,7 +381,7 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     }
   };
 
-  // ── Account / Supabase auth ───────────────────────────────────────────────
+  // ── Account / sign-in ─────────────────────────────────────────────────────
 
   handle('auth-get-stored', async () => {
     const current = loadSession();
@@ -507,7 +471,7 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     return false;
   });
 
-  // License key activation: one key = one account = one device. The Worker (and Supabase behind it)
+  // License key activation: one key = one account = one device. The Worker
   // decide; the key is never logged or stored here. Any failure means "not activated".
   const deviceInfo = async () => {
     const id = await machineId();
@@ -546,11 +510,16 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
       plan: d.plan || null, keyHint: d.keyHint || null, licenseKey: typeof d.licenseKey === 'string' ? d.licenseKey : null,
       deviceId, deviceName: d.deviceName || deviceName,
       device: { id: deviceId, name: d.deviceName || deviceName },
+      // Time left: the Subscription tab draws its progress bar and
+      // "Valid until" row from these (same fields the website account page uses).
+      expiresAt: typeof d.expiresAt === 'string' ? d.expiresAt : null,
+      daysLeft: typeof d.daysLeft === 'number' ? d.daysLeft : null,
+      durationDays: typeof d.durationDays === 'number' ? d.durationDays : null,
+      expired: d.expired === true, lifetime: d.lifetime === true, bound: d.bound === true,
     };
   });
 
   handle('stonic-cloud-token', async () => {
-    if (!SUPABASE_URL || !SUPABASE_KEY) return { success: false, error: 'Supabase is not configured.' };
     const current = await ensureFreshSession();
     if (!current || !current.access_token) {
       return { success: false, error: 'Not signed in.' };
@@ -559,7 +528,7 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
       success: true,
       token: current.access_token,
       refreshToken: current.refresh_token || '',
-      baseUrl: SUPABASE_URL,
+      baseUrl: getApiBase(),
       email: (current.user && current.user.email) || '',
     };
   });
@@ -584,7 +553,7 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     return { success: true };
   });
 
-  // ── Local data (fast, offline-first; mirrored to Supabase when possible) ──
+  // ── Local data (fast, offline-first; mirrored to the website API when possible) ──
 
   const profileFile = paths.getUserProfilePath();
   const notesFile = paths.getNotesPath();
@@ -708,18 +677,12 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     const data = asObject(payload);
     const current = loadSession();
     const row = {
-      user_id: current && current.user ? current.user.id : null,
       email: (current && current.user && current.user.email) || asString(data.email) || null,
       source: asString(data.source) || null,
       payload: data,
     };
     try {
-      await sbFetch('/rest/v1/leads', {
-        method: 'POST',
-        token: current ? current.access_token : SUPABASE_KEY,
-        headers: { Prefer: 'return=minimal' },
-        body: row,
-      });
+      await workerRequest('/api/leads', { method: 'POST', token: current ? current.access_token : undefined, body: row });
     } catch (error) {
       console.warn('[Leads] Could not save found-us answer:', error && error.message);
     }
@@ -730,18 +693,16 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     const data = asObject(payload);
     const current = loadSession();
     try {
-      await sbFetch('/rest/v1/leads', {
+      const r = await workerRequest('/api/leads', {
         method: 'POST',
-        token: current ? current.access_token : SUPABASE_KEY,
-        headers: { Prefer: 'return=minimal' },
+        token: current ? current.access_token : undefined,
         body: {
-          user_id: current && current.user ? current.user.id : null,
           email: asString(data.email) || (current && current.user && current.user.email) || null,
           source: asString(data.source) || null,
           payload: data,
         },
       });
-      return { success: true };
+      return { success: r.ok, error: r.ok ? undefined : (r.data && r.data.error) || 'Could not save.' };
     } catch (error) {
       console.warn('[Leads] Could not save lead:', error && error.message);
       return { success: false, error: error && error.message };
@@ -754,16 +715,13 @@ function registerAppHandlers({ getMainWindow, getStagedUpdater } = {}) {
     jsonWrite(path.join(app.getPath('userData'), 'onboarding_step.json'), { step: data.step || null, payload: data, updatedAt: nowIso() });
     if (current && current.user) {
       try {
-        await sbFetch('/rest/v1/onboarding?on_conflict=user_id', {
+        await workerRequest('/api/me/onboarding', {
           method: 'POST',
           token: current.access_token,
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: {
-            user_id: current.user.id,
             step: asString(data.step) || null,
             progress: data,
             completed: data.step === 'done',
-            updated_at: nowIso(),
           },
         });
       } catch (error) {

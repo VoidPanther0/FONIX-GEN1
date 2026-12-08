@@ -2,26 +2,19 @@
 //
 // ── TASVEER KAHAN SE AATI HAI ───────────────────────────────────────────────
 //
-// Google se login par Supabase user ki tasveer ka link `user_metadata` mein
-// rakhta hai (`avatar_url`, aur wohi `picture` mein bhi), aur Supabase ka har
-// access token (JWT) apne andar ye `user_metadata` saath laata hai. Website ka
-// AccountMenu bhi yehi do field parhta hai. Is liye:
+// Ab session ek opaque device token hai (Neon Auth sign-in ke baad), JWT nahi.
+// Is liye token se claims nahi parhe jaate: profile ka naam/tasveer Worker
+// (/api/me/profile) aur saved session ke user_metadata se aate hain.
 //
-//   - koi network call nahi — token disk par pehle se para hai,
+//   - koi network call yahan nahi,
 //   - login ka flow nahi chhera,
-//   - token refresh ho to naya link khud aa jata hai (user ne Google par
-//     tasveer badli ho to bhi).
-//
-// Email/password wale login par tasveer hoti hi nahi — `avatarUrl: null`, aur
-// screen par pehle ki tarah email ka pehla harf.
-//
-// ── RENDERER KO SIRF YE TEEN CHEEZEIN ───────────────────────────────────────
+//   - token badle to profile row khud update ho jati hai.
 //
 // Token main process se bahar nahi jata. Link sirf `https:` ho to aage jata
 // hai, taake `javascript:` ya `file:` jaisa kuch kabhi <img> tak na pohnche.
 //
-// JWT ka signature yahan check NAHI hota, aur zaroorat bhi nahi: ye sirf
-// dikhane ki cheez hai. Access ka faisla server karta hai (`access-check`).
+// Signature yahan check NAHI hota, aur zaroorat bhi nahi: ye sirf dikhane ki
+// cheez hai. Access ka faisla server karta hai (`access-check`).
 
 const MAX_URL_LENGTH = 2048;
 const MAX_NAME_LENGTH = 80;

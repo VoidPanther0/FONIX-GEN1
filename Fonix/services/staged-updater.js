@@ -186,10 +186,7 @@ const log = {
 // ── Tunables ────────────────────────────────────────────────────────────────
 const FEED_FILE = 'staged/latest.json';
 const DEFAULT_FEED_BASE = '';
-const { supabaseUrl, supabaseAnonKey } = require('./cloud-config');
-const SUPABASE_URL = supabaseUrl();
-const SUPABASE_KEY = supabaseAnonKey();
-const SUPABASE_RELEASES_URL = 'https://github.com/VoidPanther0/Stonic-V2/releases/latest';
+const RELEASES_URL = 'https://github.com/VoidPanther0/Stonic-V2/releases/latest';
 const INITIAL_CHECK_DELAY_MS = 8 * 1000;
 const NORMAL_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const RETRY_DELAYS_MS = [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000];
@@ -1291,7 +1288,7 @@ function setupStagedUpdater(options) {
   };
 
   const openUpdateWebsite = async (version, releaseUrl) => {
-    const url = String(releaseUrl || SUPABASE_RELEASES_URL).trim() || SUPABASE_RELEASES_URL;
+    const url = String(releaseUrl || RELEASES_URL).trim() || RELEASES_URL;
     if (!url) return;
     if (state.openedVersion === version) return;
     state.openedVersion = version;
@@ -1380,11 +1377,11 @@ function setupStagedUpdater(options) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     serverClock.noteDateHeader(res.headers.get('date'));
     const body = await res.json();
-    if (!body || body.disabled) return { version: current, releaseUrl: SUPABASE_RELEASES_URL };
+    if (!body || body.disabled) return { version: current, releaseUrl: RELEASES_URL };
     const verified = verifyWorkerPayload(body.signed, { platform: process.platform, current });
     const src = verified || (UPDATE_PUBLIC_KEY_B64 ? null : body);
     if (!src) return null;
-    if (src.updateAvailable === false) return { version: current, releaseUrl: SUPABASE_RELEASES_URL };
+    if (src.updateAvailable === false) return { version: current, releaseUrl: RELEASES_URL };
     const rel = src.release || null;
     const version = String((rel && rel.version) || src.latest_version || '').trim();
     const releaseUrl = String((rel && rel.releasePageUrl) || src.release_url || '').trim();
@@ -1392,34 +1389,12 @@ function setupStagedUpdater(options) {
     return { version, releaseUrl };
   };
 
-  const checkSupabaseUpdate = async () => {
+  const checkSiteUpdate = async () => {
     try {
-      const w = await checkWorkerUpdate();
-      if (w) return w;
+      return await checkWorkerUpdate();
     } catch (err) {
-      log.warn('Worker update check failed, using fallback:', err && err.message ? err.message : err);
-    }
-    if (!SUPABASE_URL || !SUPABASE_KEY) return null;
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
-    try {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/payment_config?select=payload&id=eq.default&limit=1`, {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          Accept: 'application/json',
-        },
-        signal: controller ? controller.signal : undefined,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rows = await res.json();
-      const payload = rows && rows[0] && rows[0].payload ? rows[0].payload : {};
-      const latestVersion = String(payload.latest_version || payload.app_version || '').trim();
-      const releaseUrl = String(payload.release_url || SUPABASE_RELEASES_URL).trim() || SUPABASE_RELEASES_URL;
-      if (!latestVersion) return null;
-      return { version: latestVersion, releaseUrl };
-    } finally {
-      if (timer) clearTimeout(timer);
+      log.warn('Worker update check failed:', err && err.message ? err.message : err);
+      return null;
     }
   };
 
@@ -1439,23 +1414,23 @@ function setupStagedUpdater(options) {
       const base = getFeedBase();
       if (!base.startsWith('https://')) {
         try {
-          const supa = await checkSupabaseUpdate();
-          if (supa && isNewerVersion(supa.version, app.getVersion())) {
+          const site = await checkSiteUpdate();
+          if (site && isNewerVersion(site.version, app.getVersion())) {
             state.failureCount = 0;
-            state.available = { version: supa.version, releaseUrl: supa.releaseUrl, supabase: true };
-            log.info(`Supabase update available: ${app.getVersion()} -> ${supa.version}.`);
-            sendStatus({ status: 'available', version: supa.version });
-            void openUpdateWebsite(supa.version, supa.releaseUrl);
-            return { version: supa.version, supabase: true };
+            state.available = { version: site.version, releaseUrl: site.releaseUrl, site: true };
+            log.info(`Site update available: ${app.getVersion()} -> ${site.version}.`);
+            sendStatus({ status: 'available', version: site.version });
+            void openUpdateWebsite(site.version, site.releaseUrl);
+            return { version: site.version, site: true };
           }
-          if (supa) {
+          if (site) {
             state.failureCount = 0;
             sendStatus({ status: 'not-available' });
             schedule(NORMAL_CHECK_INTERVAL_MS, 'periodic');
             return null;
           }
         } catch (err) {
-          log.warn('Supabase version check failed:', err && err.message ? err.message : err);
+          log.warn('Site version check failed:', err && err.message ? err.message : err);
         }
         handOver(`feed ${base} is not https`);
         return null;
@@ -1470,23 +1445,23 @@ function setupStagedUpdater(options) {
         // delay every one of those users' updates by several minutes.
         if (/HTTP 40[34]/.test(err.message || '')) {
           try {
-            const supa = await checkSupabaseUpdate();
-            if (supa && isNewerVersion(supa.version, app.getVersion())) {
+            const site = await checkSiteUpdate();
+            if (site && isNewerVersion(site.version, app.getVersion())) {
               state.failureCount = 0;
-              state.available = { version: supa.version, releaseUrl: supa.releaseUrl, supabase: true };
-              log.info(`Supabase update available: ${app.getVersion()} -> ${supa.version}.`);
-              sendStatus({ status: 'available', version: supa.version });
-              void openUpdateWebsite(supa.version, supa.releaseUrl);
-              return { version: supa.version, supabase: true };
+              state.available = { version: site.version, releaseUrl: site.releaseUrl, site: true };
+              log.info(`Site update available: ${app.getVersion()} -> ${site.version}.`);
+              sendStatus({ status: 'available', version: site.version });
+              void openUpdateWebsite(site.version, site.releaseUrl);
+              return { version: site.version, site: true };
             }
-            if (supa) {
+            if (site) {
               state.failureCount = 0;
               sendStatus({ status: 'not-available' });
               schedule(NORMAL_CHECK_INTERVAL_MS, 'periodic');
               return null;
             }
-          } catch (supaErr) {
-            log.warn('Supabase version check failed:', supaErr && supaErr.message ? supaErr.message : supaErr);
+          } catch (siteErr) {
+            log.warn('Site version check failed:', siteErr && siteErr.message ? siteErr.message : siteErr);
           }
           handOver('the channel publishes no staged updates');
           return null;
@@ -1550,11 +1525,11 @@ function setupStagedUpdater(options) {
       return runCheck(reason).then(() => (state.available ? runPrepare(reason) : null));
     }
 
-    const { version, feed, supabase, releaseUrl } = state.available;
-    if (supabase) {
-      state.ready = { version, supabase: true, releaseUrl: releaseUrl || SUPABASE_RELEASES_URL };
+    const { version, feed, site, releaseUrl } = state.available;
+    if (site) {
+      state.ready = { version, site: true, releaseUrl: releaseUrl || RELEASES_URL };
       sendStatus({ status: 'downloaded', version });
-      log.info(`Supabase update ${version} ready to open release page.`);
+      log.info(`Site update ${version} ready to open release page.`);
       return Promise.resolve(state.ready);
     }
     const installDir = getInstallDir();
@@ -1748,9 +1723,9 @@ function setupStagedUpdater(options) {
       return { success: false, error: 'UPDATE_NOT_READY' };
     }
 
-    if (state.ready.supabase) {
-      const releaseUrl = state.ready.releaseUrl || SUPABASE_RELEASES_URL;
-      log.info(`Opening Supabase update release page: ${releaseUrl}`);
+    if (state.ready.site) {
+      const releaseUrl = state.ready.releaseUrl || RELEASES_URL;
+      log.info(`Opening update release page: ${releaseUrl}`);
       await shell.openExternal(releaseUrl);
       sendStatus({ status: 'available', version: state.ready.version, releaseUrl });
       return { success: true, opened: true, url: releaseUrl };
@@ -1879,7 +1854,7 @@ function setupStagedUpdater(options) {
     // runInstall sets that flag before it asks the app to quit, so the swap it
     // has already started is not started a second time.
     if (!state.ready || state.installRequested || !state.autoDownload) return;
-    if (state.ready.supabase) return;
+    if (state.ready.site) return;
     try {
       state.installRequested = true;
       startSwap(state.ready.swap, { relaunch: false });

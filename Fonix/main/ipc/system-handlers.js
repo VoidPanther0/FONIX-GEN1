@@ -363,6 +363,9 @@ function registerSystemHandlers() {
       if (!fs.existsSync(basePath)) {
         return { success: false, error: `Path does not exist: ${basePath}` };
       }
+      // Same credential-store protection as system-fs-op: the AI can ask for a
+      // search path, so userData (session tokens, provider keys) must stay out.
+      policy.assertFsAllowed(app, basePath, 'read-dir');
 
       const defaultExts = ['.txt', '.md', '.json', '.js', '.ts', '.tsx', '.jsx', '.css', '.html', '.py', '.java', '.cpp', '.c', '.h', '.xml', '.yaml', '.yml', '.csv', '.log', '.ini', '.cfg', '.env', '.sh', '.bat', '.ps1'];
       const searchExts = fileTypes
@@ -490,6 +493,9 @@ function registerSystemHandlers() {
         console.error(`[File-Reader] File not found: ${filePath}`);
         return { error: 'File not found' };
       }
+      // The renderer (and the AI behind it) supplies this path: keep it out of
+      // credential stores, exactly like system-fs-op.
+      policy.assertFsAllowed(app, filePath, 'read-file');
 
       const mimeType = mime.lookup(filePath);
       const ext = path.extname(filePath).toLowerCase();
@@ -655,6 +661,12 @@ function registerSystemHandlers() {
       const response = await axios({
         url,
         maxRedirects: 3,
+        // The first URL is checked above, but every redirect is a new URL:
+        // without this a public link could bounce to localhost or the LAN.
+        beforeRedirect: (options) => {
+          const target = `${options.protocol || 'https:'}//${options.hostname || options.host || ''}${options.port ? `:${options.port}` : ''}${options.path || '/'}`;
+          policy.assertPublicHttpUrl(target);
+        },
         maxContentLength: 50 * 1024 * 1024,
         method: verb,
         headers: headers || {},

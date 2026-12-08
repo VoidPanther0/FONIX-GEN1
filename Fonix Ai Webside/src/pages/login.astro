@@ -34,7 +34,7 @@ import '../styles/app.css';
   const label = document.getElementById('google-label') as HTMLElement;
 
   const MSG: Record<string, string> = {
-    no_code: 'Google did not send a sign-in code back to Fonix. Please try again. If it keeps happening, the site address is not allowed in the sign-in settings (Supabase Redirect URLs).',
+    no_code: 'Google did not send a sign-in code back to Fonix. Please try again. If it keeps happening, this site address is not an allowed domain in the Neon Auth settings.',
     exchange_failed: 'Google sign-in could not be completed (the code was rejected or expired). Please try again.',
     state_mismatch: 'Your sign-in session expired or your browser blocked the sign-in cookie. Allow cookies for this site and try again.',
     provider_error: 'Google or Supabase reported a sign-in problem.',

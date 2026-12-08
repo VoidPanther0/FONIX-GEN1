@@ -81,14 +81,14 @@ function table(head: string[], rows: HTMLElement[], empty = 'Nothing here yet.')
 }
 
 // ------------------------------------------------------------------ shared helpers
-const MIGRATION_HINT = 'supabase/migrations/20261205200000_admin_panel_rpcs.sql';
+const MIGRATION_HINT = 'neon/migrations/0001_fonix_schema.sql';
 
 /** A friendly "not set up" card instead of a crash. */
 function notSet(what: string, detail?: string, file = MIGRATION_HINT) {
   return h('div', { class: 'adm-card glass-card adm-notset' },
     h('h3', {}, what + ': not set up yet'),
     h('p', { class: 'small muted', style: 'margin:0 0 .6rem' }, detail || 'The database object behind this section is missing.'),
-    h('p', { class: 'small', style: 'margin:0' }, 'Run this SQL once: open Supabase Dashboard, SQL Editor, paste the contents of ', h('span', { class: 'mono' }, file), ' and press Run. Then reload this page.'));
+    h('p', { class: 'small', style: 'margin:0' }, 'Run this SQL once: apply the Neon migration (npm run neon:migrate from the repo root, or paste it into the Neon SQL editor) from ', h('span', { class: 'mono' }, file), ' then reload this page.'));
 }
 const isSetupError = (e: unknown) => /NOT_SET_UP|table is missing|does not exist|PGRST/i.test((e as Error)?.message || '');
 
@@ -102,8 +102,10 @@ function daysCell(left: number | null | undefined, expired: boolean, lifetimeTex
   return h('span', { class: `days ${left <= 7 ? 'days-warn' : 'days-ok'}` }, `${left} d`);
 }
 
-function barChart(data: Array<{ day: string; n: number }>, cls: string) {
+function barChart(input: Array<{ day: string; n: number }>, cls: string) {
   const NS = 'http://www.w3.org/2000/svg';
+  const data = Array.isArray(input) ? input : [];
+  if (!data.length) return h('div', { class: 'empty' }, 'No data yet.');
   const w = 600, hgt = 120, max = Math.max(1, ...data.map((d) => d.n));
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${hgt + 18}`); svg.setAttribute('class', 'chart ' + cls); svg.setAttribute('role', 'img');
@@ -558,7 +560,7 @@ async function viewTelemetry() {
   const miss = d.missing as Json;
   const steps = Object.entries(d.onboardingByStep as Record<string, number>).sort((a, b) => b[1] - a[1]);
   const maxN = Math.max(1, ...steps.map((x) => x[1]));
-  const f = 'supabase/migrations/20261204164245_reconstructed_admin_updates_telemetry.sql';
+  const f = 'neon/migrations/0001_fonix_schema.sql';
   panel.replaceChildren(
     h('div', { class: 'stats' }, stat(d.opens24h, 'App opens (24 h)'), stat(d.opens7d, 'App opens (7 days)'), stat(d.runs7d, 'Runs (7 days)'), stat(d.runErrors7d, 'Failed runs (7 days)'), stat(d.onboardingSteps7d, 'Onboarding steps (7 days)')),
     miss.opens ? notSet('App opens', 'Table app_open_events is missing.', f) :
@@ -587,16 +589,16 @@ async function viewAudit() {
 async function viewSettings() {
   const [a, me] = await Promise.all([api('admins').catch((e) => ({ error: e as Error })), api('me')]);
   const adminCard = (a as Json).error
-    ? notSet('Admins list', ((a as Json).error as Error).message, 'supabase/SCHEMA.md')
-    : card('Administrators', note("Two gates apply: the Worker allow-list (ADMIN_EMAILS in wrangler.jsonc) and this table (public.is_admin()). Both must contain the email. The table is read-only here (no write policy); add an admin in the Supabase SQL editor: insert into public.admins(email, role) values ('name@example.com', 'admin');"),
+    ? notSet('Admins list', ((a as Json).error as Error).message, 'neon/migrations/0001_fonix_schema.sql')
+    : card('Administrators', note("Two gates apply: the Worker allow-list (ADMIN_EMAILS in wrangler.jsonc) and this table (public.admins). Both should contain the email. The table is read-only here; add an admin in the Neon SQL editor: insert into public.admins(email, role) values ('name@example.com', 'admin');"),
         table(['Email', 'Role', 'Active', 'Added'], ((a as Json).items as Json[]).map((x) => h('tr', {}, h('td', {}, x.email), h('td', {}, x.role), h('td', {}, pill(x.active ? 'active' : 'off', x.active ? 'ok' : 'bad')), h('td', {}, fmtDate(x.created_at)))), 'No admin rows.'),
         h('p', { class: 'small muted', style: 'margin:1rem 0 0' }, `Worker allow-list size: ${(a as Json).allowList}`));
   panel.replaceChildren(
     card('Signed in as', h('p', { style: 'margin:0' }, (me as Json).user.email)),
     adminCard,
     card('Support email and pricing', h('p', { class: 'small', style: 'margin:0' }, 'Edit the support email, WhatsApp and the three plans under Plans & pricing.')),
-    card('SQL checklist', note('Files in the repo folder supabase/migrations (paste into Dashboard, SQL Editor):'),
-      h('ul', { class: 'small' }, h('li', {}, h('span', { class: 'mono' }, '20261205200000_admin_panel_rpcs.sql'), ' - needed for Overview charts, Users last seen / device (NEW)'), h('li', {}, h('span', { class: 'mono' }, '20261205200100_security_hardening_recommended.sql'), ' - optional advisor fixes'), h('li', {}, 'Files named *reconstructed* document what is already live: do not run.'))));
+    card('SQL checklist', note('Files in the repo folder neon/migrations (apply with npm run neon:migrate or the Neon SQL editor):'),
+      h('ul', { class: 'small' }, h('li', {}, h('span', { class: 'mono' }, '0001_fonix_schema.sql'), ' - tables and functions for the whole site (licenses, updates, telemetry, audit)'))));
 }
 
 // -------------------------------------------------------------------- router

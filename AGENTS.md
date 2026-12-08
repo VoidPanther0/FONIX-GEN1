@@ -6,7 +6,7 @@ This file is the canonical repository contract for Claude Code, OpenCode, Codex,
 
 Fonix is an AI-first personal desktop and mobile assistant with a web control plane, extensible agents, skills, MCP connectors, voice and user-approved device automation. The product should feel like a capable Jarvis-style assistant while remaining transparent, secure, lightweight and controllable.
 
-The public website is a separate Astro application. The desktop application currently contains Electron-era code and React/Vite UI. Neon integration is present in the current codebase, but neither a complete Tauri migration nor a complete cloud architecture should be assumed to exist until code and tests prove it.
+The public website is a separate Astro application (`Fonix Ai Webside/`). The desktop application currently contains Electron-era code and React/Vite UI. Neon integration is present in the current codebase, but neither a complete Tauri migration nor a complete cloud architecture should be assumed to exist until code and tests prove it.
 
 ## Read first
 

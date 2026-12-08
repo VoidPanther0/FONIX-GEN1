@@ -2,11 +2,13 @@
 
 export interface Env {
   ASSETS: Fetcher;
-  /** R2 bucket holding the full installer EXEs (and anything else too big for Supabase Storage). */
+  /** R2 bucket holding the full installer EXEs. */
   RELEASES?: R2Bucket;
-  SUPABASE_URL: string;
-  SUPABASE_PUBLISHABLE_KEY: string;
-  /** Comma separated allow-list. Enforced here AND by Supabase RLS (public.is_admin()). */
+  /** Secret: pooled Neon Postgres connection string (see worker/lib/neon.ts). */
+  DATABASE_URL: string;
+  /** Public Neon Auth URL, e.g. https://<endpoint>.neonauth.<region>.aws.neon.tech/<db>/auth */
+  NEON_AUTH_BASE_URL: string;
+  /** Comma separated allow-list. Enforced here; public.admins mirrors it for display. */
   ADMIN_EMAILS: string;
   UPDATE_KEY_ID?: string;
   /** Secret: base64 PKCS#8 Ed25519 private key. Set with `wrangler secret put`. */
@@ -97,6 +99,8 @@ export function isSameSiteRequest(req: Request, url: URL): boolean {
 export function clientIp(req: Request): string {
   return req.headers.get('cf-connecting-ip') || 'unknown';
 }
+
+export const isSecure = (url: URL): boolean => url.protocol === 'https:';
 
 // --- tiny in-isolate rate limiter (best effort; each isolate has its own counters) ---
 const buckets = new Map<string, { n: number; reset: number }>();
