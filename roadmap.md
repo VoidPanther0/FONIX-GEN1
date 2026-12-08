@@ -151,6 +151,11 @@ Scope:
 - **Isolation / RLS evaluation:** the Worker connects as the database owner, so PostgreSQL RLS would not constrain it; isolation today rests on Worker query scoping (reviewed: every user-owned route derives the id from the server session). Recommended hardening is a non-owner runtime role with `SET LOCAL app.user_id` and RLS policies - not implemented.
 - **PWA/remote token exposure:** `Fonix/pwa/app.js` reads `stonic_token` from localStorage but nothing writes it, and the website `/app` page still contains the retired Supabase transport; it fails closed because `/api/config/public` no longer exposes Supabase credentials. Both are dead code for the disabled remote feature; they should be removed when the relay is built. Browser tokens should move to HttpOnly cookies rather than localStorage.
 
+**Phase 1.5 staging discovery (2026-12-08, no resources created):**
+- Found: Cloudflare Worker `fonix-ai-webside` (account `d633…`, production deployment 2026-12-08T12:28Z) with secret names `APP_TICKET_KEY`, `DATABASE_URL`; no `UPDATE_SIGNING_KEY`. Neon project `weathered-bird-35816513` with branches `production` (default), `migration-test`, `restore-drill`, one role (`neondb_owner`) and one database (`neondb`). No staging Worker, staging branch or restricted role exists.
+- Read access through both MCP servers is confirmed; write tools exist but were not exercised.
+- Needed after owner approval: a `staging` Neon branch, migrations there, a restricted staging role, a staging Worker environment with its own secrets, Google OAuth staging origins, and a staging update-signing key pair. No production resource will be modified. Plan and cost notes are in `docs/DEPLOYMENT.md`.
+
 ## Phase 2 — Runtime reliability and cross-platform foundation
 
 **Priority:** P0 · Depends on Phase 1

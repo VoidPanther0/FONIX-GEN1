@@ -45,14 +45,35 @@ Neon branches are copy-on-write and the project keeps a restore window. A branch
    - spot-check `select count(*)` on `profiles`, `license_keys`, `device_sessions` against expectations.
 3. **Promote:** point the Worker's `DATABASE_URL` secret at the restored branch only after verification, then redeploy. Keep the old branch until the new one has served traffic.
 
-Never point a restore drill at the production branch. The drill has not been run yet; the steps above are the required procedure.
+Never point a restore drill at the production branch. A drill on a restored disposable branch passed in Phase 1.2 (13/13 probes); re-run the steps above before any real restore.
+
+## Staging plan (awaiting owner approval)
+
+Current state (discovered through the Cloudflare and Neon MCP connections, 2026-12-08):
+
+- Cloudflare: Worker `fonix-ai-webside` only (production deployment); secret names `APP_TICKET_KEY`, `DATABASE_URL`; no `UPDATE_SIGNING_KEY`. No staging Worker.
+- Neon: project `weathered-bird-35816513` with branches `production` (default), `migration-test`, `restore-drill`; one role `neondb_owner`; one database `neondb`. No staging branch or restricted role.
+- Local: one `wrangler.jsonc` environment; `env.staging` does not exist yet.
+
+Planned changes once approved:
+
+1. `create_branch` from `production` named `staging` in the Neon project (isolated copy; production untouched).
+2. Apply migrations to the staging branch with `npm run neon:migrate`.
+3. `create_postgres_role` for a restricted runtime role (read/write on `public`, read on `neon_auth`, no DDL) and use its connection string for staging.
+4. `provision_neon_auth` on the staging branch (or explicitly decide to reuse the production Auth instance with a staging origin).
+5. Add `env.staging` to `wrangler.jsonc` (`name: fonix-ai-webside-staging`) and deploy it.
+6. Set staging-only secrets: `DATABASE_URL` (staging role), `APP_TICKET_KEY` (new random), `UPDATE_SIGNING_KEY` (staging key); vars `ADMIN_EMAILS`, `NEON_AUTH_BASE_URL`, `UPDATE_KEY_ID`.
+7. Generate the staging Ed25519 key pair locally with `scripts/generate-update-keys.js`; the private key goes only into the Worker secret, the public key into the staging desktop build.
+
+Exact infrastructure-modifying operations: Neon `create_branch`, `create_postgres_role`, `provision_neon_auth`; Cloudflare `workers_secrets_update`/`bulkEdit` (or `wrangler secret put --env staging`) and a staging `wrangler deploy`. No production resource is modified and nothing is deleted.
+
+Cost estimate (not a quote): the staging branch uses copy-on-write storage and scales to zero, so cost is storage plus compute while active; a second Workers script runs within the existing Workers plan limits (free plan 100k requests/day, paid plan usage-based). Exact prices are not exposed by the MCP APIs - check the Cloudflare and Neon dashboards.
+
+Owner actions required: approve the plan above; add staging redirect URIs in the Google OAuth console; decide on staging Auth (separate instance or shared); provide/approve staging `ADMIN_EMAILS`; confirm plan limits.
 
 ## Owner checklist (manual actions)
 
 Cloudflare:
-- [ ] Create the staging Worker environment (`env.staging` in `wrangler.jsonc`, distinct name).
-- [ ] Set staging secrets with `wrangler secret put --env staging` (never production values).
-- [ ] Deploy staging, then production only after the staging checks pass.
 
 Neon:
 - [ ] Create a staging branch and note its id (the project role password is shared across branches - use a dedicated role if credentials must be truly separate).
