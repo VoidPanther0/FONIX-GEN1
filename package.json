@@ -53,6 +53,7 @@
     "build": {
         "appId": "com.fonix.ai",
         "productName": "Fonix",
+        "npmRebuild": false,
         "executableName": "Fonix",
         "copyright": "Fonix AI",
         "protocols": [
