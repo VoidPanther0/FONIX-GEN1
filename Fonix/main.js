@@ -289,6 +289,8 @@ function createManagers() {
   // Voice engine se alag — koi Python sidecar nahi, seedhe Node fetch.
   const subagentManager = createSubagentManager({
     dataDir: userDataDir,
+    // A new install starts with an empty team: the user adds their own agents.
+    defaultProfiles: [],
     getKeys: () => ({
       gemini: readKeyValue(paths.getSecretKeyPath(), ['apiKey', 'geminiApiKey', 'geminiKey', 'key']),
       openrouter: readKeyValue(paths.getOpenRouterKeyPath(), ['apiKey', 'key']),

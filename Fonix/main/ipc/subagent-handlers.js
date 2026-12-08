@@ -31,6 +31,11 @@ function registerSubagentHandlers(options) {
     const p = payload && typeof payload === 'object' ? payload : {};
     return manager.updateProfile(p.agentId, p.patch);
   }));
+  ipcMain.handle('subagents:create', wrap((manager, _event, payload) => {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    return manager.createProfile(p);
+  }));
+  ipcMain.handle('subagents:delete', wrap((manager, _event, agentId) => manager.deleteProfile(agentId)));
   ipcMain.handle('subagents:result', wrap((manager, _event, runId) => manager.result(runId)));
 
   registered = true;

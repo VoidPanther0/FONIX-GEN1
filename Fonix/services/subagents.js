@@ -75,6 +75,8 @@ const DEFAULT_PROFILES = [
   }
 ];
 
+const ACCENTS = ['#22d3ee', '#34d399', '#fbbf24', '#a78bfa', '#f472b6', '#60a5fa', '#fb923c', '#f87171'];
+
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -131,12 +133,18 @@ function defaultStats() {
 function normalizeProfile(input, defaults) {
   const src = asObject(input);
   const base = asObject(defaults);
+  const id = asString(src.id).trim() || asString(base.id).trim();
   const provider = PROVIDERS.includes(src.provider) ? src.provider : base.provider;
   const model = asString(src.model).trim() || base.model;
   const name = asString(src.name).trim() || base.name;
   const role = asString(src.role).trim() || base.role;
   const accent = asString(src.accent).trim() || base.accent;
   const systemPrompt = asString(src.systemPrompt).trim() || base.systemPrompt;
+  const skills = Array.isArray(src.skills)
+    ? src.skills.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 12)
+    : Array.isArray(base.skills)
+      ? base.skills.filter((s) => typeof s === 'string' && s.trim()).slice(0, 12)
+      : [];
   const enabled = typeof src.enabled === 'boolean' ? src.enabled : Boolean(base.enabled);
   const statsSrc = asObject(src.stats);
   const statsBase = asObject(base.stats);
@@ -147,19 +155,20 @@ function normalizeProfile(input, defaults) {
     tokens: Math.max(0, Number(statsSrc.tokens ?? statsBase.tokens ?? 0) || 0),
     costUsd: Math.max(0, Number(statsSrc.costUsd ?? statsBase.costUsd ?? 0) || 0)
   };
-  return { id: base.id, name, role, provider, model, accent, enabled, systemPrompt, stats };
+  return { id, name, role, provider, model, accent, enabled, systemPrompt, skills, stats };
 }
 
-function buildDefaultState() {
+function buildDefaultState(defaults = DEFAULT_PROFILES) {
   return {
     version: 1,
-    profiles: DEFAULT_PROFILES.map((p) => normalizeProfile(p, { ...p, stats: defaultStats() }))
+    profiles: defaults.map((p) => normalizeProfile(p, { ...p, stats: defaultStats() }))
   };
 }
 
-function loadState(filePath, log) {
+function loadState(filePath, log, defaults = DEFAULT_PROFILES) {
+  const base = Array.isArray(defaults) ? defaults : DEFAULT_PROFILES;
   try {
-    if (!fs.existsSync(filePath)) return buildDefaultState();
+    if (!fs.existsSync(filePath)) return buildDefaultState(base);
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     const srcProfiles = Array.isArray(parsed && parsed.profiles) ? parsed.profiles : [];
@@ -168,11 +177,32 @@ function loadState(filePath, log) {
       const obj = asObject(p);
       if (typeof obj.id === 'string' && obj.id) byId.set(obj.id, obj);
     }
-    const profiles = DEFAULT_PROFILES.map((def) => normalizeProfile(byId.get(def.id) || def, { ...def, stats: defaultStats() }));
+    // Keep every saved profile (the user may have added their own), and fill in
+    // any built-in default that was never saved.
+    const profiles = [];
+    for (const def of base) {
+      profiles.push(normalizeProfile(byId.get(def.id) || def, { ...def, stats: defaultStats() }));
+      byId.delete(def.id);
+    }
+    for (const saved of byId.values()) {
+      profiles.push(
+        normalizeProfile(saved, {
+          id: saved.id,
+          name: 'Agent',
+          role: 'Assistant',
+          provider: 'gemini',
+          model: '',
+          accent: '#22d3ee',
+          enabled: true,
+          systemPrompt: 'You are a helpful subagent.',
+          stats: defaultStats()
+        })
+      );
+    }
     return { version: 1, profiles };
   } catch (err) {
     if (typeof log === 'function') log(`[subagents] failed to load state: ${err && err.message}`);
-    return buildDefaultState();
+    return buildDefaultState(base);
   }
 }
 
@@ -204,7 +234,12 @@ function providerEndpoint(provider, model, apiKey) {
 }
 
 function buildRequest({ profile, task, apiKey }) {
-  const { provider, model, systemPrompt } = profile;
+  const { provider, model } = profile;
+  const skillLine =
+    Array.isArray(profile.skills) && profile.skills.length
+      ? `Your skills: ${profile.skills.join(', ')}. Use them when they fit the task.`
+      : '';
+  const systemPrompt = [profile.systemPrompt, skillLine].filter(Boolean).join('\n\n');
   const url = providerEndpoint(provider, model, apiKey);
   const headers = { 'Content-Type': 'application/json' };
   let body;
@@ -297,11 +332,12 @@ function createSubagentManager(options) {
   const log = typeof opts.log === 'function' ? opts.log : () => {};
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : global.fetch;
   const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const defaults = Array.isArray(opts.defaultProfiles) ? opts.defaultProfiles : DEFAULT_PROFILES;
 
   if (typeof fetchImpl !== 'function') throw new Error('fetch is not available');
 
   const statePath = path.join(dataDir, 'subagents.json');
-  const state = loadState(statePath, log);
+  const state = loadState(statePath, log, defaults);
   const activeRuns = new Map(); // runId -> { run, controller, agentId }
   const runsById = new Map(); // runId -> run (active or finished, bounded)
   const activeByAgent = new Map(); // agentId -> runId
@@ -386,6 +422,14 @@ function createSubagentManager(options) {
   async function executeRun(run, profile, apiKey) {
     const controller = activeRuns.get(run.id) && activeRuns.get(run.id).controller;
     if (!controller) return;
+
+    // cancel() may land between run() and this microtask; honour it before fetch.
+    if (controller.signal && controller.signal.aborted) {
+      pushMessage(run, 'Cancelled');
+      finalizeRun(run, 'cancelled', { error: null });
+      emitEvent({ type: 'subagent:cancelled', run: snapshotRun(run) });
+      return;
+    }
 
     pushMessage(run, 'Request started');
     emitEvent({ type: 'subagent:progress', run: snapshotRun(run) });
@@ -560,6 +604,15 @@ function createSubagentManager(options) {
       const systemPrompt = asString(src.systemPrompt).trim();
       if (systemPrompt) profile.systemPrompt = systemPrompt;
     }
+    if (Object.prototype.hasOwnProperty.call(src, 'role')) {
+      const role = asString(src.role).trim();
+      if (role) profile.role = role;
+    }
+    if (Object.prototype.hasOwnProperty.call(src, 'skills')) {
+      profile.skills = Array.isArray(src.skills)
+        ? src.skills.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 12)
+        : [];
+    }
     if (Object.prototype.hasOwnProperty.call(src, 'enabled')) {
       profile.enabled = Boolean(src.enabled);
     }
@@ -568,6 +621,64 @@ function createSubagentManager(options) {
     const next = clone(profile);
     emitEvent({ type: 'subagent:profile', profile: next });
     return next;
+  }
+
+  function createProfile(patch) {
+    const src = asObject(patch);
+    const name = asString(src.name).trim();
+    if (!name) throw new Error('name_required');
+    const provider = asString(src.provider).trim();
+    if (!PROVIDERS.includes(provider)) throw new Error('unknown_provider');
+    const model = asString(src.model).trim();
+    if (!model) throw new Error('model_required');
+    const role = (asString(src.role).trim() || 'Assistant').slice(0, 40);
+    const purpose = (asString(src.systemPrompt).trim() || asString(src.purpose).trim()).slice(0, 4000);
+    const skills = Array.isArray(src.skills)
+      ? src.skills.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 12)
+      : [];
+    const id = makeId('agent');
+    const accent = asString(src.accent).trim() || ACCENTS[state.profiles.length % ACCENTS.length];
+    const profile = normalizeProfile(
+      {
+        id,
+        name,
+        provider,
+        model,
+        role,
+        accent,
+        skills,
+        enabled: true,
+        systemPrompt:
+          purpose || `You are ${name}, a ${role.toLowerCase()} subagent. Help the user with ${role.toLowerCase()} work.`
+      },
+      {
+        id,
+        name,
+        provider,
+        model,
+        role,
+        accent,
+        skills,
+        enabled: true,
+        systemPrompt: '',
+        stats: defaultStats()
+      }
+    );
+    state.profiles.push(profile);
+    persist();
+    const next = clone(profile);
+    emitEvent({ type: 'subagent:profile', profile: next });
+    return next;
+  }
+
+  function deleteProfile(agentId) {
+    const id = asString(agentId).trim();
+    const index = state.profiles.findIndex((p) => p.id === id);
+    if (index < 0) return null;
+    const [removed] = state.profiles.splice(index, 1);
+    persist();
+    emitEvent({ type: 'subagent:removed', agentId: id });
+    return clone(removed);
   }
 
   function stopAll() {
@@ -589,6 +700,8 @@ function createSubagentManager(options) {
     result,
     getRun,
     updateProfile,
+    createProfile,
+    deleteProfile,
     stopAll,
     shutdown
   };

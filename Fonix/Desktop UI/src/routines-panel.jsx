@@ -21,9 +21,11 @@ const KINDS = [
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 // Small clock icon for the Settings tab (same 24px grid as the HUD icons).
-export const RoutinesIcon = (props) => (
+export const RoutinesIcon = ({ size, ...props }) => (
   <svg
     viewBox="0 0 24 24"
+    width={size}
+    height={size}
     fill="none"
     stroke="currentColor"
     strokeWidth={2}
@@ -349,6 +351,7 @@ export default function RoutinesPanel({ playClick }) {
         </div>
       </div>
 
+      <div className="rtp-section-title">Your routines</div>
       <div className="rtp-list">
         {routines.map((r) => (
           <div className={"rtp-item" + (r.enabled ? "" : " is-off")} key={r.id}>
@@ -371,7 +374,7 @@ export default function RoutinesPanel({ playClick }) {
             </div>
           </div>
         ))}
-        {!routines.length && <div className="rtp-empty">No routines yet.</div>}
+        {!routines.length && <div className="rtp-empty">No routines yet. Create one above.</div>}
       </div>
 
       {(notice || error) && (

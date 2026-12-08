@@ -245,6 +245,8 @@ const INVOKE_CHANNELS = new Set([
     'startup:set-enabled',
     'startup:used',
     'subagents:cancel',
+    'subagents:create',
+    'subagents:delete',
     'subagents:list',
     'subagents:result',
     'subagents:run',

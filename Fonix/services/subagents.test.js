@@ -194,6 +194,27 @@ async function main() {
     assert.strictEqual(planner.provider, 'openai');
   });
 
+  await test('createProfile() and deleteProfile() manage the team', () => {
+    const { manager, emitted } = makeManager();
+    const before = manager.list().profiles.length;
+    const created = manager.createProfile({
+      name: 'Nova 2',
+      provider: 'nvidia',
+      model: 'meta/llama-3.3-70b-instruct',
+      role: 'Researcher',
+      purpose: 'Find facts and cite them.',
+    });
+    assert.ok(created.id.startsWith('agent_'));
+    assert.strictEqual(created.provider, 'nvidia');
+    assert.strictEqual(created.role, 'Researcher');
+    assert.strictEqual(manager.list().profiles.length, before + 1);
+    assert.ok(emitted.some((e) => e.type === 'subagent:profile' && e.profile.id === created.id));
+    const removed = manager.deleteProfile(created.id);
+    assert.strictEqual(removed.id, created.id);
+    assert.strictEqual(manager.list().profiles.length, before);
+    assert.strictEqual(manager.deleteProfile('nobody'), null);
+  });
+
   await test('result() is null for unknown ids and survives run completion', async () => {
     const { manager, events } = makeManager();
     assert.strictEqual(manager.result('run_missing'), null);

@@ -15,6 +15,6 @@ Windows desktop AI assistant. Rebuild of the Fonix app (formerly Stonic).
 ## Rules
 
 - Reuse first, repair second, extend third. Edit existing files; no `-v2` / `-new` copies.
-- Check `FEATURES.md` before building a feature; update it after.
+- Check `docs/FEATURES.md` before building a feature; update it after.
 - Change only what is needed. Search first, read only matching lines.
 - Backend, Electron main process and Python engines are out of scope for now.

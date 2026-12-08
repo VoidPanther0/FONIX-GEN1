@@ -85,6 +85,13 @@ function money(n) {
   return "$" + v.toFixed(v < 0.01 ? 4 : 2);
 }
 
+const RefreshIcon = (props) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden={true} {...props}>
+    <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+    <path d="M20 4v7h-7" />
+  </svg>
+);
+
 export default function AgentTownPanel({ compact = false }) {
   const [data, setData] = useState(EMPTY);
   const [selected, setSelected] = useState(null);
@@ -93,6 +100,8 @@ export default function AgentTownPanel({ compact = false }) {
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const [seats, setSeats] = useState(0);
 
   const townRef = useRef(null);
   const hostRef = useRef(null);
@@ -100,26 +109,23 @@ export default function AgentTownPanel({ compact = false }) {
 
   dataRef.current = data;
 
+  const loadAgents = useCallback(() => {
+    invoke("subagents:list")
+      .then((res) => {
+        if (res && res.ok === false) throw new Error(res.error || "list failed");
+        const value = res && res.ok ? res.result : res;
+        if (value && Array.isArray(value.profiles)) setData(value);
+        setError("");
+      })
+      .catch((err) => setError(String((err && err.message) || err)));
+  }, []);
+
   // ── IPC: load + live events ────────────────────────────────────────────────
   useEffect(() => {
     let alive = true;
     const bridge = api();
 
-    const load = () => {
-      invoke("subagents:list")
-        .then((res) => {
-          if (!alive) return;
-          if (res && res.ok === false) throw new Error(res.error || "list failed");
-          const value = res && res.ok ? res.result : res;
-          if (value && Array.isArray(value.profiles)) setData(value);
-          setError("");
-        })
-        .catch((err) => {
-          if (alive) setError(String((err && err.message) || err));
-        });
-    };
-
-    load();
+    loadAgents();
 
     const off = bridge && typeof bridge.on === "function"
       ? bridge.on("subagent:event", (event) => {
@@ -141,6 +147,8 @@ export default function AgentTownPanel({ compact = false }) {
             let nextProfiles = profiles;
             if (event.type === "subagent:profile" && event.profile) {
               nextProfiles = profiles.map((p) => (p.id === event.profile.id ? { ...p, ...event.profile } : p));
+            } else if (event.type === "subagent:removed" && event.agentId) {
+              nextProfiles = profiles.filter((p) => p.id !== event.agentId);
             }
             return { ...prev, profiles: nextProfiles, runs };
           });
@@ -167,29 +175,55 @@ export default function AgentTownPanel({ compact = false }) {
       alive = false;
       if (typeof off === "function") off();
     };
-  }, []);
+  }, [loadAgents]);
 
   // ── Town lifecycle ────────────────────────────────────────────────────────
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!host) return undefined;
     let town;
     try {
       town = new AgentTown({
         container: host,
         environment: "office",
-        officeSize: compact ? "small" : "medium",
+        officeSize: compact ? "medium" : "large",
         theme: "hybrid",
-        autoSize: true,
+        autoSize: false,
         onAgentClick: (id) => setSelected(id),
       });
       townRef.current = town;
+      try {
+        setSeats(Array.isArray(town.world?.zones) ? town.world.zones.length : 0);
+      } catch {
+        setSeats(0);
+      }
       setReady(true);
     } catch (err) {
       setError(String((err && err.message) || err));
-      return;
+      return undefined;
     }
+
+    // The zoom buttons scale the stage with CSS, so map clicks back through
+    // the canvas' real on-screen size before asking the renderer who was hit.
+    const onClickCapture = (ev) => {
+      const canvas = host.querySelector("canvas");
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = (ev.clientX - rect.left) * (canvas.width / rect.width);
+      const y = (ev.clientY - rect.top) * (canvas.height / rect.height);
+      try {
+        const hit = town.renderer.getAgentAt(x, y, town.getAgents());
+        if (hit) {
+          ev.stopPropagation();
+          setSelected(hit.id);
+        }
+      } catch {}
+    };
+    host.addEventListener("click", onClickCapture, true);
+
     return () => {
+      host.removeEventListener("click", onClickCapture, true);
       townRef.current = null;
       setReady(false);
       try {
@@ -251,6 +285,8 @@ export default function AgentTownPanel({ compact = false }) {
     return { tokens, cost, completed, failed };
   }, [profiles]);
 
+  const runningCount = runs.filter((r) => r.status === "running").length;
+
   const runTask = useCallback(async () => {
     const text = task.trim();
     if (!selectedProfile) {
@@ -293,7 +329,8 @@ export default function AgentTownPanel({ compact = false }) {
     }
   }, [activeRun]);
 
-  const status = error ? "ERROR" : runs.some((r) => r.status === "running") ? "WORKING" : ready ? "READY" : "BOOT";
+  const status = error ? "ERROR" : runningCount ? "WORKING" : ready ? "READY" : "BOOT";
+  const model = selectedProfile?.model || (profiles[0] && profiles[0].model) || "";
 
   return (
     <div className="agt-root">
@@ -301,33 +338,46 @@ export default function AgentTownPanel({ compact = false }) {
         <div className="agt-title">
           <span className="agt-dot" data-state={status.toLowerCase()} />
           AGENT TOWN
-          <span className="agt-count">{profiles.length}</span>
+          <span className="agt-state" data-state={status.toLowerCase()}>{status}</span>
         </div>
-        <div className="agt-state" data-state={status.toLowerCase()}>{status}</div>
+        <div className="agt-head-right">
+          <button type="button" className="agt-icon" title="Refresh agents" onClick={() => loadAgents()}>
+            <RefreshIcon />
+          </button>
+          <div className="agt-zoom">
+            <button
+              type="button"
+              className="agt-icon"
+              title="Zoom out"
+              onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
+            >
+              −
+            </button>
+            <span>{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              className="agt-icon"
+              title="Zoom in"
+              onClick={() => setZoom((z) => Math.min(1.8, +(z + 0.15).toFixed(2)))}
+            >
+              +
+            </button>
+          </div>
+        </div>
       </div>
 
-      <div className="agt-stage" ref={hostRef} />
-
-      <div className="agt-roster">
-        {profiles.map((p) => {
-          const run = runs.find((r) => r.agentId === p.id && r.status === "running");
-          const state = statusFor(p, run, keys);
-          return (
-            <button
-              key={p.id}
-              type="button"
-              className={"agt-chip" + (selected === p.id ? " is-active" : "")}
-              data-state={state}
-              onClick={() => setSelected(selected === p.id ? null : p.id)}
-              title={p.model}
-            >
-              <span className="agt-chip-dot" style={{ background: p.accent || "#22d3ee" }} />
-              <span className="agt-chip-name">{p.name}</span>
-              <span className="agt-chip-role">{run ? "running" : state}</span>
-            </button>
-          );
-        })}
-        {!profiles.length && <div className="agt-empty">Loading agents…</div>}
+      <div className="agt-stage-wrap">
+        <div
+          className="agt-stage"
+          ref={hostRef}
+          style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
+        />
+        {!profiles.length && (
+          <div className="agt-stage-empty">
+            <span>No agents yet</span>
+            <span className="agt-stage-empty-sub">Add agents in Settings → Agents</span>
+          </div>
+        )}
       </div>
 
       {selectedProfile && (
@@ -377,10 +427,12 @@ export default function AgentTownPanel({ compact = false }) {
       )}
 
       <div className="agt-bar">
-        <span className="agt-bar-item"><i>MODEL</i>{selectedProfile ? selectedProfile.model : (profiles[0] && profiles[0].model) || "—"}</span>
-        <span className="agt-bar-item"><i>TOKENS</i>{totals.tokens.toLocaleString()}</span>
-        <span className="agt-bar-item"><i>COST</i>{money(totals.cost)}</span>
-        <span className="agt-bar-item"><i>DONE</i>{totals.completed}/{totals.completed + totals.failed}</span>
+        <span className="agt-bar-item agt-bar-model"><i>model</i>{model || "No model yet"}</span>
+        <span className="agt-bar-item"><i>ctx</i>{totals.tokens.toLocaleString()}</span>
+        <span className="agt-bar-item"><i>seat</i>{seats || profiles.length}</span>
+        <span className="agt-bar-item"><i>busy</i>{runningCount}/{profiles.length}</span>
+        <span className="agt-bar-item"><i>cost</i>{money(totals.cost)}</span>
+        <span className="agt-bar-item"><i>done</i>{totals.completed}/{totals.completed + totals.failed}</span>
       </div>
     </div>
   );

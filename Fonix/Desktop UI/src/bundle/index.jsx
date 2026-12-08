@@ -136468,7 +136468,7 @@ const nqe = 120 * 1e3,
         });
     return (
       <$n
-        title={e(249)}
+        title="5. Anthropic Claude"
         description={e(248)}
         control={
           <>
@@ -137248,16 +137248,18 @@ const oqe = "https://aistudio.google.com/apikey",
       </section>
     );
   },
-  Ub = [Rn(143), "openrouter", "groq"],
+  Ub = [Rn(143), "openrouter", "groq", "nvidia"],
   pqe = {
     gemini: "get-gemini-token",
     openrouter: Rn(224),
     groq: "get-groq-token",
+    nvidia: "get-nvidia-token",
   },
   fqe = {
     gemini: "save-gemini-token",
     openrouter: Rn(266),
     groq: "save-groq-token",
+    nvidia: "save-nvidia-token",
   },
   Gqe = {
     gemini: {
@@ -137275,11 +137277,18 @@ const oqe = "https://aistudio.google.com/apikey",
       getLabel: Rn(226),
     },
     groq: {
-      name: "Groq (free)",
+      name: "3. Groq (free)",
       use: "Talks with you, fast and free (no PC control)",
       placeholder: "Paste your Groq key (starts with gsk_…)",
       url: "https://console.groq.com/keys",
       getLabel: "Get a free key",
+    },
+    nvidia: {
+      name: "4. NVIDIA",
+      use: "Runs NVIDIA-hosted models with your own NVIDIA API key",
+      placeholder: "Paste your NVIDIA key (starts with nvapi-…)",
+      url: "https://build.nvidia.com/settings/api-keys",
+      getLabel: "Get a key",
     },
   },
   gqe = (x, t) => {
@@ -137294,9 +137303,13 @@ const oqe = "https://aistudio.google.com/apikey",
           ? n[e(289)]("sk-or-")
             ? null
             : e(283)
-          : n[e(289)](e(207)) || n[e(289)](e(196))
-            ? null
-            : 'Gemini keys usually start with "AIza".'
+          : x === "nvidia"
+            ? n.startsWith("nvapi-")
+              ? null
+              : 'NVIDIA keys usually start with "nvapi-".'
+            : n[e(289)](e(207)) || n[e(289)](e(196))
+              ? null
+              : 'Gemini keys usually start with "AIza".'
       : null;
   },
   yqe = {
@@ -137314,46 +137327,58 @@ const oqe = "https://aistudio.google.com/apikey",
   Zqe = (x, t, e) =>
     x === Rn(143)
       ? zDe(t)
-      : x === "groq"
-        ? Promise.resolve({
-            state: "ok",
-          })
-        : KDe(t, {
-            probe: e,
-          }),
+      : x === "nvidia"
+        ? P6("https://integrate.api.nvidia.com/v1/models", {
+            headers: {
+              Authorization: "Bearer " + t,
+            },
+          }).then((n) => O6("nvidia", n))
+        : x === "groq"
+          ? Promise.resolve({
+              state: "ok",
+            })
+          : KDe(t, {
+              probe: e,
+            }),
   Xxe = ({ onRegisterSaveHandler: x, openExternalLink: t }) => {
     const e = Rn,
       [n, a] = p.useState({
         gemini: "",
         openrouter: "",
         groq: "",
+        nvidia: "",
       }),
       [s, c] = p.useState({
         gemini: !1,
         openrouter: !1,
         groq: !1,
+        nvidia: !1,
       }),
       [i, o] = p.useState(null),
       [d, h] = p.useState({
         gemini: null,
         openrouter: null,
         groq: null,
+        nvidia: null,
       }),
       [b, I] = p.useState({
         gemini: !1,
         openrouter: !1,
         groq: !1,
+        nvidia: !1,
       }),
       G = p.useRef({
         gemini: "",
         openrouter: "",
         groq: "",
+        nvidia: "",
       }),
       f = p.useRef(new Set()),
       N = p.useRef({
         gemini: 0,
         openrouter: 0,
         groq: 0,
+        nvidia: 0,
       }),
       W = p.useRef(!0),
       X = window.electronAPI;
@@ -137396,6 +137421,7 @@ const oqe = "https://aistudio.google.com/apikey",
             gemini: "",
             openrouter: "",
             groq: "",
+            nvidia: "",
           };
         if (!X?.[J(189)]) return C;
         const M = await Promise[J(256)](
@@ -137427,6 +137453,7 @@ const oqe = "https://aistudio.google.com/apikey",
             gemini: !!M[0],
             openrouter: !!M[1],
             groq: !!M[2],
+            nvidia: !!M[3],
           }),
           C
         );
@@ -161564,9 +161591,11 @@ function Kme(x, t) {
       n.push(n.shift());
     }
 })(sF, 236966);
-const AgentTownIcon = (props) => (
+const AgentTownIcon = ({ size, ...props }) => (
     <svg
       viewBox="0 0 24 24"
+      width={size}
+      height={size}
       fill="none"
       stroke="currentColor"
       strokeWidth={2}
@@ -168049,7 +168078,7 @@ const Bn0 = ({
             }}
           >
             <div className="w-full h-full flex flex-col min-h-0 p-1.5 gap-1.5">
-              <div className="flex-none flex items-center justify-end">
+              <div className="flex-none flex items-center justify-center">
                 <Pme mode={M} onChange={U} />
               </div>
               <div className="flex-1 min-h-0">

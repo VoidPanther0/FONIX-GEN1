@@ -1,73 +1,73 @@
 /* Agents settings panel + Brain model field.
-   Scoped to .aip-* / .bmi-* so nothing else in the HUD changes. */
+   Scoped to .aip-* / .bmi-* so nothing else in the HUD changes.
+   Same visual language as the rest of the Fonix settings: soft white borders,
+   quiet cards, one cyan accent. */
 .aip-root {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   width: 100%;
   min-height: 0;
   padding: 2px 2px 18px;
-  color: #e2e8f0;
+  color: #e8edf3;
+  font-family: inherit;
 }
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
 .aip-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .aip-title {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.22em;
-  color: #cffafe;
-  text-shadow: 0 0 12px rgba(34, 211, 238, 0.45);
+  letter-spacing: 0.14em;
+  color: #dff8ff;
 }
 .aip-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: #22d3ee;
-  box-shadow: 0 0 10px #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.8);
 }
 .aip-count {
-  font-size: 9px;
-  padding: 1px 6px;
+  font-size: 10px;
+  padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid rgba(34, 211, 238, 0.3);
-  color: #67e8f9;
-  letter-spacing: 0.08em;
-}
-.aip-state {
-  font-family: ui-monospace, "Cascadia Mono", monospace;
-  font-size: 9px;
-  letter-spacing: 0.18em;
-  color: #34d399;
-  border: 1px solid rgba(52, 211, 153, 0.28);
-  background: rgba(52, 211, 153, 0.08);
-  padding: 2px 7px;
-  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(34, 211, 238, 0.08);
+  color: #8be9fb;
+  letter-spacing: 0.04em;
 }
 .aip-lead {
-  margin: 0;
-  font-size: 12px;
+  margin: -4px 0 2px;
+  font-size: 13.5px;
   line-height: 1.55;
-  color: rgba(226, 232, 240, 0.55);
+  color: rgba(232, 237, 243, 0.55);
 }
 
+/* ── Cards ──────────────────────────────────────────────────────────────── */
 .aip-card {
-  border: 1px solid rgba(34, 211, 238, 0.16);
-  border-radius: 12px;
-  background:
-    linear-gradient(180deg, rgba(6, 20, 30, 0.82), rgba(3, 9, 14, 0.9)),
-    radial-gradient(120% 80% at 50% 0%, rgba(34, 211, 238, 0.08), transparent 60%);
-  padding: 10px 12px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+}
+.aip-card-new {
+  border-color: rgba(34, 211, 238, 0.22);
+  background:
+    linear-gradient(180deg, rgba(34, 211, 238, 0.05), rgba(255, 255, 255, 0.01)),
+    rgba(255, 255, 255, 0.02);
 }
 .aip-card-head {
   display: flex;
@@ -76,166 +76,226 @@
   gap: 10px;
 }
 .aip-card-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #ecfeff;
-  letter-spacing: 0.02em;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #f4f8fb;
 }
 .aip-card-sub {
-  margin-top: 2px;
-  font-size: 10.5px;
+  margin-top: 3px;
+  font-size: 12.5px;
   line-height: 1.45;
-  color: rgba(148, 163, 184, 0.85);
+  color: rgba(232, 237, 243, 0.5);
 }
-.aip-link {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: #22d3ee;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-  padding: 2px 0;
-}
-.aip-link:hover { color: #a5f3fc; }
 
+/* ── Empty state ────────────────────────────────────────────────────────── */
+.aip-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.aip-empty-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.08);
+  border: 1px solid rgba(34, 211, 238, 0.18);
+  margin-bottom: 2px;
+}
+.aip-empty-icon svg { width: 27px; height: 27px; }
+.aip-empty-title { font-size: 16px; font-weight: 600; color: #f4f8fb; }
+.aip-empty-text {
+  max-width: 340px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(232, 237, 243, 0.5);
+  margin-bottom: 4px;
+}
+.aip-hint-line { font-size: 12.5px; color: rgba(232, 237, 243, 0.4); padding: 0 2px; }
+
+/* ── Agent card header ──────────────────────────────────────────────────── */
 .aip-agent-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #f1f5f9;
+  font-size: 15px;
+  font-weight: 600;
+  color: #f4f8fb;
 }
 .aip-agent-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
   flex: 0 0 auto;
   box-shadow: 0 0 8px currentColor;
 }
 .aip-role {
-  font-family: ui-monospace, monospace;
-  font-size: 8.5px;
-  letter-spacing: 0.1em;
+  font-size: 10px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #64748b;
+  color: rgba(232, 237, 243, 0.38);
+  font-weight: 600;
 }
 .aip-key {
   flex: 0 0 auto;
-  font-family: ui-monospace, monospace;
-  font-size: 8.5px;
-  letter-spacing: 0.1em;
+  font-size: 10px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #fbbf24;
-  border: 1px solid rgba(251, 191, 36, 0.3);
+  border: 1px solid rgba(251, 191, 36, 0.28);
   background: rgba(251, 191, 36, 0.07);
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 3px 8px;
 }
 .aip-key.is-on {
   color: #34d399;
-  border-color: rgba(52, 211, 153, 0.3);
+  border-color: rgba(52, 211, 153, 0.28);
   background: rgba(52, 211, 153, 0.07);
 }
 
+/* ── Fields ─────────────────────────────────────────────────────────────── */
+.aip-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .aip-label {
-  display: block;
-  font-family: ui-monospace, monospace;
-  font-size: 8.5px;
-  letter-spacing: 0.16em;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: rgba(148, 163, 184, 0.8);
-  margin-bottom: 3px;
+  color: rgba(232, 237, 243, 0.45);
 }
 .aip-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: 8px;
-}
-.aip-row {
-  display: flex;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
 }
 .aip-input {
   width: 100%;
   min-width: 0;
-  background: rgba(2, 8, 14, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-radius: 7px;
-  color: #e2e8f0;
-  font-size: 11px;
-  padding: 7px 9px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  color: #e8edf3;
+  font-size: 13.5px;
+  font-family: inherit;
+  padding: 9px 11px;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .aip-input:focus {
-  border-color: rgba(34, 211, 238, 0.65);
-  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.55);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.1);
 }
-.aip-input::placeholder { color: #475569; }
+.aip-input::placeholder { color: rgba(232, 237, 243, 0.3); }
 select.aip-input { cursor: pointer; }
+.aip-textarea { resize: vertical; min-height: 54px; line-height: 1.45; }
+.aip-help { font-size: 11.5px; color: rgba(232, 237, 243, 0.35); }
 
+/* ── Model row (label left, input right, hint under) ─────────────────────── */
+.aip-model { display: flex; flex-direction: column; gap: 5px; }
+.aip-model-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.aip-model-label {
+  flex: 0 0 74px;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(232, 237, 243, 0.75);
+}
+.aip-model-control {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.aip-model-input { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
+.aip-paste {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(232, 237, 243, 0.7);
+  font-size: 11.5px;
+  font-family: inherit;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aip-paste:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.aip-model-hint {
+  padding-left: 86px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(232, 237, 243, 0.35);
+}
+
+/* ── Buttons ────────────────────────────────────────────────────────────── */
 .aip-btn {
   flex: 0 0 auto;
-  border: 1px solid rgba(34, 211, 238, 0.45);
-  background: rgba(34, 211, 238, 0.12);
-  color: #a5f3fc;
-  font-family: ui-monospace, monospace;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  padding: 7px 12px;
-  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8edf3;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 8px 13px;
+  border-radius: 10px;
   cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
-.aip-btn:hover:not(:disabled) {
-  background: rgba(34, 211, 238, 0.22);
-  color: #ecfeff;
-}
+.aip-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
 .aip-btn:disabled { opacity: 0.4; cursor: default; }
-.aip-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
-.aip-btn-ghost {
-  border-color: rgba(148, 163, 184, 0.28);
-  background: transparent;
-  color: #94a3b8;
+.aip-btn-primary {
+  border-color: rgba(34, 211, 238, 0.4);
+  background: rgba(34, 211, 238, 0.14);
+  color: #a5f3fc;
 }
-.aip-btn-ghost:hover:not(:disabled) { background: rgba(148, 163, 184, 0.1); color: #e2e8f0; }
+.aip-btn-primary:hover:not(:disabled) { background: rgba(34, 211, 238, 0.22); }
+.aip-btn-ghost {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: rgba(232, 237, 243, 0.55);
+}
+.aip-btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: #e8edf3; }
+.aip-btn-danger:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.08);
+  color: #fca5a5;
+}
+.aip-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
 .aip-test {
   flex: 1 1 auto;
   min-width: 0;
-  font-family: ui-monospace, monospace;
-  font-size: 9px;
+  font-size: 11.5px;
   color: #67e8f9;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .aip-test.is-error { color: #fca5a5; }
-.aip-hint {
-  font-family: ui-monospace, monospace;
-  font-size: 9px;
-  color: #64748b;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.aip-key-state {
-  font-family: ui-monospace, monospace;
-  font-size: 9px;
-  color: #64748b;
-}
-.aip-empty {
-  font-size: 11px;
-  color: #64748b;
-  padding: 4px 2px;
-}
+
+/* ── Messages ───────────────────────────────────────────────────────────── */
 .aip-msg {
-  font-family: ui-monospace, monospace;
-  font-size: 9.5px;
+  font-size: 12.5px;
   color: #67e8f9;
   padding: 2px;
 }
@@ -251,28 +311,162 @@ select.aip-input { cursor: pointer; }
 }
 .bmi-input {
   width: 100%;
-  background: rgba(2, 8, 14, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 7px;
-  color: #e2e8f0;
-  font-family: ui-monospace, "Cascadia Mono", monospace;
-  font-size: 11px;
-  padding: 7px 9px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9px;
+  color: #e8edf3;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  padding: 8px 10px;
   outline: none;
 }
 .bmi-input:focus {
-  border-color: rgba(34, 211, 238, 0.65);
-  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.55);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.1);
 }
-.bmi-input::placeholder { color: #475569; }
+.bmi-input::placeholder { color: rgba(232, 237, 243, 0.3); }
 .bmi-hint {
-  font-family: ui-monospace, monospace;
-  font-size: 8.5px;
-  color: #64748b;
+  font-size: 10.5px;
+  color: rgba(232, 237, 243, 0.35);
   text-align: right;
 }
 
-@media (max-width: 520px) {
+/* ── Master–detail layout ──────────────────────────────────────────────── */
+.aip-shell {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.72fr) minmax(0, 1.7fr);
+  gap: 14px;
+  align-items: start;
+}
+.aip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.aip-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(232, 237, 243, 0.4);
+}
+.aip-add {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  background: rgba(34, 211, 238, 0.08);
+  color: #a5f3fc;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0;
+}
+.aip-add:hover { background: rgba(34, 211, 238, 0.18); }
+.aip-list-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #e8edf3;
+  font-family: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.aip-list-item:hover { background: rgba(255, 255, 255, 0.04); }
+.aip-list-item.is-active {
+  border-color: rgba(34, 211, 238, 0.28);
+  background: rgba(34, 211, 238, 0.09);
+}
+.aip-list-item.is-new { border-style: dashed; border-color: rgba(34, 211, 238, 0.3); }
+.aip-list-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: #22d3ee;
+  box-shadow: 0 0 7px currentColor;
+}
+.aip-list-copy { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
+.aip-list-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aip-list-role {
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(232, 237, 243, 0.35);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aip-list-key {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: #fbbf24;
+}
+.aip-list-key.is-on { background: #34d399; }
+.aip-list-empty {
+  padding: 12px 8px;
+  font-size: 12px;
+  color: rgba(232, 237, 243, 0.35);
+  text-align: center;
+}
+.aip-detail { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+
+/* ── Skill chips ───────────────────────────────────────────────────────── */
+.aip-skills { display: flex; flex-wrap: wrap; gap: 6px; }
+.aip-skill {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(232, 237, 243, 0.6);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.aip-skill:hover { border-color: rgba(34, 211, 238, 0.4); color: #e8edf3; }
+.aip-skill.is-on {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(34, 211, 238, 0.13);
+  color: #cffafe;
+}
+
+@media (max-width: 620px) {
+  .aip-shell { grid-template-columns: minmax(0, 1fr); }
+  .aip-list { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .aip-list-head { width: 100%; }
+  .aip-list-item { width: auto; flex: 1 1 140px; }
+}
+@media (max-width: 560px) {
   .aip-grid { grid-template-columns: minmax(0, 1fr); }
+  .aip-model-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .aip-model-label { flex: none; }
+  .aip-model-hint { padding-left: 0; }
   .bmi { width: 100%; }
 }
