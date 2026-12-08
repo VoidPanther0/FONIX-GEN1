@@ -108,6 +108,14 @@ Scope:
 
 **Exit gate:** auth and device registration pass integration tests; cross-user data access tests fail safely; secrets are absent from client bundles and logs; migrations are repeatable; backup/restore is demonstrated; security review has no unresolved critical/high findings.
 
+**Progress (2026-12-08, Phase 1 foundation pass):**
+- Verified: the website schema (`Fonix Ai Webside/neon/migrations/0001_fonix_schema.sql`) applies cleanly to a disposable Neon branch through `npm run neon:migrate`, and re-running is a no-op.
+- Verified: cross-user isolation probes for `app_data`, licence status/activation and device-token lookup pass 7/7 against that branch (`FONIX_DB_TEST=1 node scripts/neon-isolation-check.js`, always rolled back).
+- Verified: `npm run test:worker` (12 tests covering path/cookie/base64/rate-limit helpers and semver ordering) and `npm run typecheck:worker`.
+- Fixed: semver pre-release ordering compared identifiers as text, so `1.2.3-beta.10` sorted below `1.2.3-beta.2`.
+- Hardened: renderer-supplied SQL on the Realtime seal path is now restricted to the event log (`Fonix/services/neon/sql-guard.js`, 10 tests) instead of running arbitrary read-only SQL with the database owner's credentials.
+- Remaining before the exit gate: device-session expiry/rotation, durable (database-backed) rate limiting, auth audit events beyond `admin_audit_log`, encrypted-at-rest desktop session storage, remote control after the Supabase removal, signed update key provisioning, and backup/restore drills.
+
 ## Phase 2 — Runtime reliability and cross-platform foundation
 
 **Priority:** P0 · Depends on Phase 1

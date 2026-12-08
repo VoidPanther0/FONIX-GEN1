@@ -46,6 +46,12 @@ npm run neon:smoke     # exercise every configured Neon service end to end
 
 The app uses the pooled `DATABASE_URL`; migrations and dumps use `DATABASE_URL_UNPOOLED`. Run migrations and smoke tests only against a disposable/test branch - never production data.
 
+Cross-user isolation check (runs in one transaction and rolls back):
+
+```
+FONIX_DB_TEST=1 node scripts/neon-isolation-check.js
+```
+
 ## Website
 
 ```
@@ -53,6 +59,7 @@ cd "Fonix Ai Webside"
 npm install
 npm run build            # Astro production build -> dist/
 npm run typecheck:worker # Cloudflare Worker TypeScript check
+npm run test:worker      # Worker auth/HTTP and semver unit tests (Node test runner)
 npm run deploy           # astro build && wrangler deploy
 ```
 

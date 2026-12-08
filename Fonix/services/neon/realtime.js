@@ -10,6 +10,7 @@
 // @neon/realtime is ESM-only → dynamic import() from this CJS module.
 
 const config = require('./config');
+const { assertSealableSql } = require('./sql-guard');
 
 let serverPromise = null;
 const subscriptions = new Set();
@@ -39,6 +40,9 @@ function getServer() {
 
 /** Seal a read-only query for an untrusted client (renderer/browser). */
 async function seal(sql, params) {
+  // The renderer supplies this SQL: keep it to the event log before it is
+  // sealed with the database owner's credentials (see sql-guard.js).
+  assertSealableSql(sql);
   const server = await getServer();
   const { rawSql } = await import('@neon/realtime/server');
   return server.seal({ query: rawSql(sql, params) });

@@ -6,6 +6,32 @@ export function isVersion(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 40 && VERSION_RE.test(v);
 }
 
+/** Compare pre-release identifier lists per semver: numeric parts numerically, numeric < text. */
+function cmpPrerelease(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a) return 1; // a release sorts above its own pre-releases
+  if (!b) return -1;
+  const pa = a.split('.');
+  const pb = b.split('.');
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i];
+    const y = pb[i];
+    if (x === undefined) return -1; // a shorter identifier list sorts first
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) {
+      const d = Number(x) - Number(y);
+      if (d !== 0) return d < 0 ? -1 : 1;
+    } else if (nx !== ny) {
+      return nx ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
 /** <0 if a<b, 0 if equal, >0 if a>b. A pre-release sorts below its release. */
 export function cmpVersion(a: string, b: string): number {
   const [aCore, aPre = ''] = a.split(/-(.+)/);
@@ -16,10 +42,7 @@ export function cmpVersion(a: string, b: string): number {
     const d = (pa[i] || 0) - (pb[i] || 0);
     if (d !== 0) return d < 0 ? -1 : 1;
   }
-  if (aPre === bPre) return 0;
-  if (!aPre) return 1;
-  if (!bPre) return -1;
-  return aPre < bPre ? -1 : 1;
+  return cmpPrerelease(aPre, bPre);
 }
 
 export const isNewer = (remote: string, local: string): boolean => cmpVersion(remote, local) > 0;

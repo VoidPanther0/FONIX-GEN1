@@ -12,6 +12,7 @@
     "astro": "astro",
     "deploy": "astro build && wrangler deploy",
     "typecheck:worker": "tsc -p worker",
+    "test:worker": "node --test worker/tests/http.test.ts worker/tests/semver.test.ts",
     "dev:worker": "astro build && wrangler dev"
   },
   "dependencies": {

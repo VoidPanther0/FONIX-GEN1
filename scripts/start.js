@@ -276,7 +276,7 @@ function smokeTest() {
   }
 
   // Existing unit suites: these files were in the repo but `npm test` never ran them.
-  for (const testFile of ['Fonix/services/routines.test.js', 'Fonix/services/subagents.test.js', 'Fonix/services/ipc-policy.test.js']) {
+  for (const testFile of ['Fonix/services/routines.test.js', 'Fonix/services/subagents.test.js', 'Fonix/services/ipc-policy.test.js', 'Fonix/services/neon/sql-guard.test.js']) {
     const r = sh(process.execPath, [testFile]);
     check(`unit ${testFile}`, r.status === 0, r.status === 0 ? '' : String(r.stderr || '').split('\n').filter((l) => /fail/i.test(l)).slice(0, 3).join(' '));
   }
