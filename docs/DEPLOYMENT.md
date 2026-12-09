@@ -70,10 +70,11 @@ The first attempt created a `staging` *branch* of production; it copied producti
 
 ### Migration state
 
-Applied in order and tracked in `_fonix_neon_migrations`: `0001_fonix_neon_events.sql`, `website/0001_fonix_schema.sql`, `website/0002_phase1_security.sql`, `website/0003_phase1_device_rotation.sql`, `website/0004_phase1_admin_user_list.sql`.
+Applied in order and tracked in `_fonix_neon_migrations`: `0001_fonix_neon_events.sql`, `website/0001_fonix_schema.sql`, `website/0002_phase1_security.sql`, `website/0003_phase1_device_rotation.sql`, `website/0004_phase1_admin_user_list.sql`, `website/0005_phase18_tenant_rls.sql`.
 
 - `0003` adds `device_sessions.rotated_from`. The Worker wrote that column but no migration created it, so every device-token rotation failed with a 500. Fixed in the repository and on staging.
 - `0004` rewrites `fonix_admin_list_users` to read `profiles.last_sign_in_at` instead of joining `neon_auth."user"`, so the admin page works without granting `neon_auth` access to the runtime role.
+- `0005` (tenant RLS) was applied to staging on 2026-12-09 through the official migrator (`npm run neon:migrate`, direct URL). Verified afterwards: ledger 6 rows, 24 public tables, 62 policies on 22 RLS-enabled tables, 25 `fonix_*` functions. The Phase 1.9 audit findings (PUBLIC EXECUTE revoke, `entitlements` tenant write policies, definer caller-id guards) are still unfixed in the migration file and should be resolved before the production apply.
 
 **Production has not received `0003` or `0004`.** Device-token rotation is still broken there until migrations are applied. Production's `_fonix_neon_migrations` table records only `0001_fonix_neon_events.sql` even though the website schema exists, so reconcile the ledger (and review `website/0001`/`0002` for idempotency) before running the migration tool against production.
 
@@ -226,7 +227,7 @@ Designed and verified database-enforced tenant isolation on `phase18-rls` (`br-b
 
 **Privileged boundary**
 
-These are `SECURITY DEFINER`, owned by the table owner, with `search_path = pg_catalog, public`; EXECUTE is granted only to the application role:
+These are `SECURITY DEFINER`, owned by the table owner, with `search_path = pg_catalog, public`. **Correction (Phase 1.9):** `0005` does not revoke the default `PUBLIC` EXECUTE grant, so on the 1.8 branch every `fonix_*` function was PUBLIC-executable. The production SQL must include the `REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC` and the explicit grant to the runtime role described in the Phase 1.9 section.
 
 - `fonix_touch_device_session`, `fonix_rotate_device_session`, `fonix_revoke_device_session` — token authentication happens before the user is known.
 - `fonix_log_auth_event` — structured auth audit is system data.
@@ -285,6 +286,122 @@ The definer functions are backward compatible with the old Worker (the one-argum
 
 Still not verified for production: the actual `0003`–`0005` migration/deploy, interactive Google sign-in, and the production RLS apply.
 
+### Phase 1.9 independent security audit and production-sequence rehearsal (2026-12-09, disposable branches)
+
+Audited Phase 1.8 (migration `0005`, identity model, the 62 policies and the runtime role) and rehearsed the proposed production sequence on fresh branches cut from production. **Production was not modified:** ledger still 1 row, 22 tables, RLS 0 tables / 0 policies, 0 `SECURITY DEFINER` functions, no custom runtime role; the latest Worker deployment is still `2026-12-08T12:28:14Z`; no secret, Auth or route change. **Phase 1 remains IN PROGRESS.**
+
+**Count correction.** `0005` defines 14 new functions, not 14 `SECURITY DEFINER` functions: **12 are `SECURITY DEFINER`** and 2 (`fonix_current_tenant`, `fonix_is_admin`) are `SECURITY INVOKER` helpers. Both counts are audited below.
+
+**Branches (all cut from `production br-curly-sunset-bdpo4tgy`):** untouched baseline `phase19-baseline` (`br-polished-block-bdr9u92c`), migrated rehearsal `phase19-rehearsal` (`br-autumn-meadow-bdontf1z`), rollback throwaway `phase19-rollback` (`br-empty-salad-bd0aeq39`). Production data was copied by the branch cut only.
+
+**Migration and idempotency.** The real migrator (`DATABASE_URL_UNPOOLED=<direct> npm run neon:migrate`) applied `website/0001`→`0005` on a fresh production-state branch: ledger 1 → 6 rows, 22 → 24 tables, 62 policies on 22 tables, 12 definer functions. A second run skipped all five website files (`up to date`), so the migrator is idempotent and no ledger row was hand-inserted.
+
+**Two-step rollout rehearsal (new, previously only recommended).** `0005` creates all 14 functions before its first `enable row level security`, so the file can be split at that line:
+
+| Stage | Functions | Definer | Policies | RLS tables | Owner-role reads (old Worker) |
+|---|---|---|---|---|---|
+| Functions only | 25 `fonix_*` | 12 | 0 | 0 | profiles 2, sessions 3, keys 2 |
+| RLS + policies | 25 `fonix_*` | 12 | 62 | 22 | profiles 2, sessions 3, keys 2 |
+
+Creating the privileged functions first is additive and the pre-1.8 Worker does not call them; enabling RLS second does not affect the old Worker because it connects as `neondb_owner` (`BYPASSRLS`). This split removes the fail-closed window described in Phase 1.8 and is the recommended production order (below).
+
+**Runtime role (corrected least-privilege matrix).** `CREATE ROLE phase19_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, `search_path=pg_catalog, public`, USAGE (not CREATE) on `public`, CONNECT only (database `TEMP` revoked from `PUBLIC`), no `neon_auth` USAGE and no membership in any role. Effective grants after correction:
+
+| Table | Runtime privilege |
+|---|---|
+| `profiles`, `entitlements`, `app_data`, `user_characters`, `onboarding` | SELECT, INSERT, UPDATE |
+| `device_sessions`, `license_requests` | SELECT, INSERT |
+| `license_keys` | SELECT, INSERT, UPDATE (admin key creation; tenant has SELECT-only policy) |
+| `leads` | SELECT, INSERT |
+| `feedback` | SELECT, UPDATE |
+| `admin_audit_log` | SELECT, INSERT |
+| `app_open_events`, `run_events`, `onboarding_step_events`, `admins` | SELECT |
+| `releases`, `dynamic_updates` | SELECT, INSERT, UPDATE, DELETE |
+| `bundle_files` | SELECT, INSERT |
+| `update_settings`, `payment_config` | SELECT, INSERT, UPDATE |
+| `rate_limits`, `auth_events`, `_fonix_neon_migrations`, `fonix_neon_events` | none (definer/admin paths only) |
+
+Sequences: USAGE only on `license_keys_id_seq`, `license_requests_id_seq`, `admin_audit_log_id_seq`. There is **no DELETE** on any tenant table and no access to the ledger, `auth_events`, `rate_limits` or `neon_auth`. Verified negatives as `phase19_runtime`: ledger read, `neon_auth.user`, `CREATE TABLE`, `CREATE ROLE`, `SET ROLE neondb_owner`, `TRUNCATE profiles`, `DELETE license_keys`, `SELECT rate_limits` all `42501`; database TEMP `false`; schema CREATE `false`.
+
+**Findings**
+
+| # | Severity | Finding | Evidence | Required fix |
+|---|---|---|---|---|
+| 1 | **HIGH** | Creating the runtime role through Neon with `access: read_write` is not least privilege: it granted SELECT/INSERT/UPDATE/DELETE on **all 24 tables** (including `_fonix_neon_migrations`, `rate_limits`, `auth_events`, `admins`, `license_keys`) and added `ALTER DEFAULT PRIVILEGES` (`arwd` on future tables, `rU` on future sequences) for `phase19_runtime`. Phase 1.8's `phase18_runtime` was created the same way, so the documented per-table matrix and "no DELETE" statement were not true of that role. | `has_table_privilege` matrix + `pg_default_acl` before/after | Do **not** use `access: read_write` for the production role. Create the role without grants (or revoke all first), grant the table/sequence matrix explicitly, then `ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public REVOKE ALL ON TABLES/SEQUENCES FROM <role>`. Verified: a newly created table/sequence now gives the role no privilege. |
+| 2 | **MEDIUM** | `0005` never revokes the default `PUBLIC` EXECUTE on functions. On the branch all 25 `fonix_*` functions (including the 12 definer functions) were executable by `PUBLIC`; the `0005` header and the Phase 1.8 docs claim "granted only to the application role". | `has_function_privilege('public', …)` = true for every `fonix_*` | Add `REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC` (then grant the runtime role) to the production SQL. Re-verified after the revoke: zero `fonix_*` functions PUBLIC-executable |
+| 3 | **MEDIUM** | `entitlements` has tenant `INSERT` and `UPDATE` policies (`entitlements_own_insert/update`). Any SQL executed with a tenant identity can set its own `plan='lifetime'`, `status='lifetime'`, `period_end=NULL`. No HTTP route exposes this today (activation is definer-only), but entitlement is billing-authoritative and should not be tenant-writable. | Tenant probe changed own row to `lifetime`, then restored | Remove the tenant INSERT/UPDATE policies; keep entitlement writes on `fonix_activate_license` and the admin identity. |
+| 4 | **MEDIUM** | Definer functions trust caller-supplied tenant ids: `fonix_activate_license(p_user_id, …)` can bind an unowned key to **any** user id and write that user's entitlement; the 2-arg `fonix_submit_feedback(…, p_user_id)` attributes feedback to any tenant; `fonix_log_auth_event` and the three telemetry ingests accept caller-supplied `user_id`/`email`. The Worker always derives these from the session, so this is not HTTP-reachable; it is missing defense-in-depth for the "compromised app role" case. | Function bodies + probes with a mismatched identity | Add `p_user_id = public.fonix_current_tenant()` guards (or drop the parameter and read the helper) where the operation is tenant-scoped. |
+| 5 | LOW | `license_keys_own_select` returns `key_hash` to the owning tenant (keys are 80-bit, so this is not brute-forceable); `device_sessions` own INSERT accepts NULL `expires_at` and any `token_hash` (self-service session, no escalation); `license_requests` direct INSERT bypasses the 3-day cooldown; `fonix_admin_extend_license` returns `ok:true` even when RLS filters the UPDATE to 0 rows. | Tenant probes | Return `key_hint` only; enforce expiry with a `WITH CHECK`; move cooldown into a definer/constraint; check `FOUND` before returning ok. |
+| 6 | Info | Intentional and verified: public SELECT on `releases`, `dynamic_updates`, `bundle_files`, `update_settings`, `payment_config` (`using (true)`); ledger and `fonix_neon_events` have no RLS but no runtime grant; `rate_limits` has RLS with no policy. | Catalog | None. |
+| 7 | Limitation | One database role serves user and admin requests. `app.is_admin` is a session setting written by the Worker after the `ADMIN_EMAILS` check; any holder of the role credentials can set it, and a fully compromised Worker credential can read all tenants. RLS protects against application scoping bugs, not a compromised runtime credential. | Code + direct probes | Separate admin credential/role, or DB-verified admin identity, is future work. |
+
+**Per-function audit (all 14 functions created by `0005`)**
+
+| Function | Mode | Owner / `search_path` | Dynamic SQL | Caller-controlled input | Authorization | Verdict |
+|---|---|---|---|---|---|---|
+| `fonix_current_tenant()` | INVOKER | `neondb_owner` / default | no | reads `app.user_id` only | reads own session setting; NULL when blank | OK (PUBLIC by design) |
+| `fonix_is_admin()` | INVOKER | `neondb_owner` / default | no | reads `app.is_admin` only | session setting, Worker-controlled | OK as designed; see finding 7 |
+| `fonix_touch_device_session(hash)` | DEFINER | owner / `pg_catalog, public` | no | token hash | pre-auth lookup; revoked/expired/rotated filtered; returns only that token's profile | OK |
+| `fonix_rotate_device_session(old,new,name)` | DEFINER | owner / pinned | no | old/new hash, device name | old token must be unrevoked/unrotated/unexpired; Worker generates `new`; 5-minute grace; 365-day expiry | OK |
+| `fonix_revoke_device_session(hash)` | DEFINER | owner / pinned | no | token hash | idempotent revoke by bearer hash | OK |
+| `fonix_log_auth_event(7 args)` | DEFINER | owner / pinned | no | event/ids/email/ip/UA/detail | system audit; identifiers trusted (finding 4) | OK for Worker path |
+| `fonix_rate_limit(key,limit,window)` | DEFINER | owner / pinned | no | key, limit, window | key 1–300 chars, limit ≥ 1, window ≥ 1 s; atomic upsert | OK |
+| `fonix_rate_limit_cleanup()` | DEFINER | owner / pinned | no | none | deletes only expired buckets | OK |
+| `fonix_ingest_app_events(jsonb)` | DEFINER | owner / pinned | no | array of event objects | casts can raise on invalid uuid/timestamptz (fails the request, no injection); unbounded text fields (storage abuse, LOW) | OK, add caps |
+| `fonix_ingest_run_events(jsonb)` | DEFINER | owner / pinned | no | array of run objects | same as above; `tools` jsonb stored as sent | OK, add caps |
+| `fonix_ingest_onboarding(jsonb)` | DEFINER | owner / pinned | no | array of step objects | same as above | OK, add caps |
+| `fonix_submit_feedback(jsonb)` | DEFINER | owner / pinned | no | message/category/email/version/os | anonymous feedback; message unbounded; Worker rate-limits | OK |
+| `fonix_submit_feedback(jsonb,uuid)` | DEFINER | owner / pinned | no | same + `p_user_id` | trusts caller tenant id (finding 4) | Needs guard |
+| `fonix_activate_license(user,key,device,name)` | DEFINER | owner / pinned | no | user id, key, device id/name | `FOR UPDATE`; revoked/expired/in-use/device checks; upserts entitlement; trusts `p_user_id` (finding 4); NULL user id fails closed on the NOT NULL entitlement | Needs guard |
+
+No definer function uses dynamic SQL, string-concatenated identifiers or `EXECUTE`. All 12 are owned by `neondb_owner` with `search_path=pg_catalog, public`.
+
+**Policy audit.** All 62 policies use `roles = {public}` (RLS applies to every non-owner role; only the runtime role holds table privileges). Per table/command:
+
+| Table | SELECT | INSERT | UPDATE | DELETE |
+|---|---|---|---|---|
+| `profiles`, `app_data`, `user_characters`, `onboarding` | own + admin | own + admin | own + admin | — |
+| `entitlements` | own + admin | own + admin | own + admin | — |
+| `device_sessions` | own + admin | own | own | — |
+| `license_keys` | own + admin | admin | admin | — |
+| `license_requests` | own + admin | own | — | — |
+| `feedback` | own | — | admin | — |
+| `leads` | admin | own-or-NULL | — | — |
+| `admin_audit_log` | admin | admin | — | — |
+| `admins`, `app_open_events`, `run_events`, `onboarding_step_events`, `auth_events` | admin | — | — | — |
+| `releases`, `dynamic_updates` | public | admin | admin | admin |
+| `bundle_files` | public | admin | — | admin |
+| `update_settings`, `payment_config` | public | admin | admin | — |
+| `rate_limits` | — | — | — | — |
+
+Identity semantics re-verified: no identity → 0 rows on every tenant table; tenant A saw 1 profile and 0 of O's rows; A's cross-tenant INSERT was denied `42501`; A's UPDATE of O's profile affected 0 rows; O's licence was invisible to A; admin identity saw 2 profiles, 3 sessions, 2 entitlements, 2 keys, 5 audit rows; `SET row_security = off` was rejected; after an admin transaction the next request read `app.user_id=''` and `app.is_admin=''` (fail-closed), so identity did not leak through pooling.
+
+**Worker compatibility and route matrix.** Typecheck (`tsc -p worker`) passed, 12/12 unit tests passed, and `astro build` completed 26 pages. `wrangler dev` ran the current Worker against the rehearsal branch as `phase19_runtime` with temporary `.dev.vars` and synthetic bearer sessions; **22/22 checks passed**:
+
+- `GET /api/health`, `/api/config/public`, `/api/releases` → 200.
+- `/api/me/profile` GET/PATCH with bearer A → 200 and A's row; forged `userId`/`user_id` in the query string and body ignored; O's bearer saw only O.
+- `/api/me/app-data` (GET is correctly 404; POST 200), `/api/leads`, `/api/me/entitlement` (monthly), `/api/license/status` (forged `userId` ignored) → 200.
+- Admin `/api/admin/users|overview|audit` with the admin bearer → 200; non-admin bearer → 403; no token → 401.
+- Expired and unknown bearer tokens → 401; anonymous telemetry and feedback → 200.
+
+`.dev.vars` was restored byte-for-byte (SHA-256 `2ce1c2db…` before and after), and the temporary sessions, telemetry, lead, feedback and app-data rows were deleted. Profile names/avatars on the rehearsal branch match the baseline.
+
+**Rollback.** The documented SQL rollback was rehearsed on `phase19-rollback` after a full `0005` apply: 22 `ALTER TABLE … DISABLE ROW LEVEL SECURITY`, 62 `DROP POLICY`, and drop of the two helpers; 23 `fonix_*` functions (the 12 definers) remain. Result: policies 0, RLS 0, profiles/sessions/keys/leads/audit unchanged (2/3/2/15/5), ledger still 6 rows. The definer functions are backward compatible with the pre-1.8 Worker, so "disable RLS and drop policies, then redeploy the old Worker" is valid. `reset_from_parent` was **not** re-run in 1.9: the project rejected it with `branches limit exceeded` (the account is at its branch quota); Phase 1.7 already proved branch reset restores the 22-table baseline. Do not reverse the schema under the 1.8 Worker.
+
+**Corrected production sequence (recommended, not executed).** Split `0005` into two migration files before applying it (functions/helpers first, RLS/policies second) and prepare the role SQL; then:
+
+1. Create the runtime role **without** `read_write`, apply the per-table/sequence grants, revoke `PUBLIC` EXECUTE on `fonix_*`, revoke database TEMP from `PUBLIC`, and revoke the role's default privileges; verify with `has_table_privilege` + `pg_default_acl`. No behavior change yet.
+2. Apply `0005a` (functions/helpers only). Additive; the live Worker is unaffected.
+3. Switch `DATABASE_URL` to the runtime role and deploy the 1.8 Worker. It now sets identity per transaction; with RLS still off, behavior is unchanged but the connection is least-privilege.
+4. Apply `0005b` (RLS + policies). Tenant isolation becomes enforced; the Worker is already setting identity, so there is no fail-closed window.
+5. Run the direct-DB negatives, the HTTP matrix, admin authorization checks and the rollback block; confirm row counts and ledger.
+
+Applying single-file `0005` to production without steps 1 and 2 would leave the over-privileged role and PUBLIC EXECUTE in place, so **do not** apply it as-is.
+
+**Google sign-in (not verified).** Interactive Google web/desktop sign-in needs the owner: complete `/login` in a browser against the deployed site (callback must set cookies, create/update `profiles`, write `sign_in_success`, and `/api/me/profile` must return 200), then complete `/app-signin` → `/api/auth/app/start` → Google → `/api/auth/app/callback` → `/api/auth/app/exchange` (device token, 365-day session, `device_registered`/`device_token_issued` audit rows). Production OAuth redirect URIs must be added before the production deploy. This audit did not execute it and does not mark it passing.
+
+**Hygiene.** No credential was printed. `.dev.vars` was backed up and restored with a matching SHA-256 (still 338 bytes); the temporary loopback runners, listener, test DSNs and wrangler state were removed. The audit made no commit and no push: the only working-tree changes are this documentation update (`docs/DEPLOYMENT.md`, `roadmap.md`). `phase19_runtime` and the three `phase19-*` branches remain because deleting roles/branches is destructive.
+
 ### RLS and tenant isolation (implemented, not yet in production)
 
 Phase 1.8 implemented option 1 from the earlier evaluation: per-request transaction + `SET LOCAL app.user_id` + RLS policies on every user-owned table, with narrowly scoped `SECURITY DEFINER` functions for the operations that must cross tenants. The design, evidence, rollout order and rollback SQL are in "Phase 1.8 tenant-isolation rehearsal" above. It is verified against a disposable branch, not production.
@@ -332,10 +449,11 @@ Neon:
 - [x] Create and audit the restricted staging runtime role.
 - [ ] Reconcile the production ledger by rehearsing the migrator on a scratch branch, then running it on production. `website/0001` re-runs as a no-op and self-records; `0002`–`0005` then apply. Do not hand-insert ledger rows.
 - [ ] Run the post-deploy `expires_at` backfill for tokens minted by the old Worker during the cutover.
-- [ ] Create `fonix_prod_runtime` after `0004`, grant only the table/sequence/function set above, and switch the production `DATABASE_URL` to its pooled URL. The 1.8 policies require this non-owner role; the owner bypasses RLS.
-- [ ] Apply `website/0005_phase18_tenant_rls.sql` and deploy the 1.8 Worker in the same low-traffic window (migration first, Worker immediately after). Authenticated/admin routes fail closed in the gap; public website/update routes keep working. Then run the direct-DB negatives and the HTTP suite from "Phase 1.8 tenant-isolation rehearsal".
-- [ ] Revoke `TEMP` on the production database from `PUBLIC` and decide on revoking `EXECUTE` on `fonix_*` from `PUBLIC` (the 0005 definer functions grant EXECUTE to the app role explicitly).
+- [ ] Create `fonix_prod_runtime` **without** Neon's `read_write` access mode (it grants DML on every table and adds `ALTER DEFAULT PRIVILEGES`), then grant only the table/sequence/function set above, revoke the role's default privileges, and verify with `has_table_privilege` + `pg_default_acl`. The 1.8 policies require this non-owner role; the owner bypasses RLS.
+- [ ] Split `0005` into `0005a` (functions/helpers) and `0005b` (RLS/policies) and apply them in the Phase 1.9 order: role/grants first, then `0005a`, then deploy the 1.8 Worker with the runtime `DATABASE_URL`, then `0005b`. Do not apply single-file `0005` as-is.
+- [ ] Revoke `TEMP` on the production database from `PUBLIC` and `EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC` before granting `fonix_*` to the runtime role. `0005` does **not** perform either revoke.
 - [ ] Keep the RLS rollout reversible: disable RLS and drop the policies/helpers per the rollback block before redeploying an older Worker. Do not reverse the schema under the 1.8 Worker.
+- [ ] Decide the follow-ups from the Phase 1.9 findings: remove the `entitlements` tenant INSERT/UPDATE policies, add `p_user_id = fonix_current_tenant()` guards to the definer functions, and consider a separate admin role/credential.
 
 Google OAuth:
 - [x] Add the staging Worker origin to the staging Neon Auth trusted domains.
