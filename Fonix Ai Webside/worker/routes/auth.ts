@@ -24,7 +24,7 @@ import { open, safeEqual, seal, sha256b64url, TicketKeyMissing } from '../lib/ti
 import {
   createDeviceToken, getBearerSession, getSession, publicUser, revokeDeviceToken, rotateDeviceToken, syncProfile,
 } from '../lib/session';
-import { logAuthEvent, one, rateLimit } from '../lib/neon';
+import { logAuthEvent, one, oneAs, rateLimit } from '../lib/neon';
 
 const NEXT_COOKIE = 'fnx_next';
 const FLOW_COOKIE = 'fnx_flow';
@@ -95,8 +95,9 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     const s = await getSession(req, env, url);
     if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
     await syncProfile(env, s.user);
-    const ent = await one<{ plan: string | null; status: string | null; period_end: string | null; updated_at: string }>(
+    const ent = await oneAs<{ plan: string | null; status: string | null; period_end: string | null; updated_at: string }>(
       env,
+      { userId: s.user.id },
       'select plan, status, period_end, updated_at from public.entitlements where user_id = $1 limit 1',
       [s.user.id],
     );

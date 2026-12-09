@@ -16,7 +16,7 @@
 
 import { clientIp, fail, isSameSiteRequest, json, PUBLIC_CORS, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession } from '../lib/session';
-import { one, rateLimit, sql } from '../lib/neon';
+import { one, oneAs, rateLimit, sql, sqlAs } from '../lib/neon';
 import { publicShape, scrub } from '../lib/plan-config';
 import { licenseStatus } from './license';
 
@@ -119,8 +119,12 @@ async function feedback(req: Request, env: Env): Promise<Response> {
     appVersion: str(nested.appVersion ?? nested.app_version, 32),
     os: str(nested.os, 64),
   });
+  let userId: string | null = null;
   try {
-    await sql(env, 'select public.fonix_submit_feedback($1::jsonb)', [JSON.stringify(row)]);
+    userId = (await getBearerSession(req, env))?.user.id ?? null;
+  } catch { /* anonymous feedback is still allowed */ }
+  try {
+    await sql(env, 'select public.fonix_submit_feedback($1::jsonb, $2::uuid)', [JSON.stringify(row), userId]);
   } catch (e) {
     console.error('feedback failed', (e as Error)?.message);
     return json({ success: false, error: 'feedback_unavailable' }, 503, PUBLIC_CORS);
@@ -195,8 +199,8 @@ async function publicConfig(env: Env): Promise<Response> {
 async function entitlement(req: Request, env: Env, url: URL): Promise<Response> {
   const s = (await getBearerSession(req, env)) ?? (await getSession(req, env, url));
   if (!s) return fail(401, 'not_signed_in', 'Sign in required.');
-  const ent = await one<{ plan: string | null; status: string | null; period_end: string | null }>(
-    env, 'select plan, status, period_end from public.entitlements where user_id = $1 limit 1', [s.user.id],
+  const ent = await oneAs<{ plan: string | null; status: string | null; period_end: string | null }>(
+    env, { userId: s.user.id }, 'select plan, status, period_end from public.entitlements where user_id = $1 limit 1', [s.user.id],
   );
   const plan = ent?.plan ?? null;
   const status = ent?.status ?? 'none';
@@ -243,13 +247,14 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
     if (!a) return fail(401, 'not_signed_in', 'Sign in required.');
     if (req.method === 'PATCH' && a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
     if (req.method === 'GET') {
-      const row = await one(env, 'select id, email, display_name, avatar_url, data, created_at, last_sign_in_at from public.profiles where id = $1', [a.s.user.id]);
+      const row = await oneAs(env, { userId: a.s.user.id }, 'select id, email, display_name, avatar_url, data, created_at, last_sign_in_at from public.profiles where id = $1', [a.s.user.id]);
       return json({ ok: true, profile: row });
     }
     const b = await readJson<Obj>(req, 64 * 1024);
     if (!b) return fail(400, 'bad_request', 'Invalid body.');
-    const row = await one(
+    const row = await oneAs(
       env,
+      { userId: a.s.user.id },
       `update public.profiles set
          display_name = coalesce($2, display_name),
          avatar_url   = coalesce($3, avatar_url),
@@ -272,8 +277,9 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
     const kind = typeof b.kind === 'string' ? b.kind.slice(0, 40) : '';
     const id = typeof b.id === 'string' ? b.id.slice(0, 80) : '';
     if (!kind || !id) return fail(400, 'bad_request', 'kind and id are required.');
-    await sql(
+    await sqlAs(
       env,
+      { userId: a.s.user.id },
       `insert into public.app_data (user_id, kind, id, payload, updated_at) values ($1, $2, $3, $4::jsonb, now())
        on conflict (user_id, kind, id) do update set payload = excluded.payload, updated_at = now()`,
       [a.s.user.id, kind, id, JSON.stringify(b.payload ?? null)],
@@ -288,8 +294,9 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
     const b = await readJson<Obj>(req, 4096);
     const character = typeof b?.character === 'string' && /^(female|male)_[a-z_]{1,30}$/.test(b.character) ? b.character : '';
     if (!character) return fail(400, 'bad_request', 'character is required.');
-    await sql(
+    await sqlAs(
       env,
+      { userId: a.s.user.id },
       `insert into public.user_characters (user_id, email, character, picked, updated_at) values ($1, $2, $3, $4, now())
        on conflict (user_id) do update set email = excluded.email, character = excluded.character, picked = excluded.picked, updated_at = now()`,
       [a.s.user.id, a.s.user.email, character, b?.picked === true],
@@ -303,8 +310,9 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
     if (a.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
     const b = await readJson<Obj>(req, 64 * 1024);
     if (!b) return fail(400, 'bad_request', 'Invalid body.');
-    await sql(
+    await sqlAs(
       env,
+      { userId: a.s.user.id },
       `insert into public.onboarding (user_id, step, progress, completed, updated_at) values ($1, $2, $3::jsonb, $4, now())
        on conflict (user_id) do update set step = excluded.step, progress = excluded.progress, completed = excluded.completed, updated_at = now()`,
       [a.s.user.id, typeof b.step === 'string' ? b.step.slice(0, 40) : null, JSON.stringify(b.progress ?? null), b.completed === true],
@@ -318,8 +326,9 @@ async function meData(req: Request, env: Env, url: URL): Promise<Response | null
     if (a?.viaCookie && !isSameSiteRequest(req, url)) return fail(403, 'bad_origin', 'Cross-site request blocked.');
     const b = await readJson<Obj>(req, 16 * 1024);
     if (!b) return fail(400, 'bad_request', 'Invalid body.');
-    await sql(
+    await sqlAs(
       env,
+      { userId: a?.s.user.id ?? null },
       'insert into public.leads (user_id, email, source, payload) values ($1, $2, $3, $4::jsonb)',
       [a?.s.user.id ?? null,
         typeof b.email === 'string' ? b.email.slice(0, 320) : null,

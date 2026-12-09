@@ -35,6 +35,50 @@ export async function one<T = Row>(env: Env, query: string, params: unknown[] = 
 }
 
 /**
+ * Tenant identity for one database transaction. The Worker derives this from
+ * the validated session, never from request input.
+ *
+ * `set_config(..., true)` is the parameterised form of SET LOCAL: PostgreSQL
+ * discards it at COMMIT/ROLLBACK, so a pooled connection cannot leak one
+ * request's tenant into the next. Both values are always written (empty string
+ * when absent) so an anonymous transaction fails closed instead of inheriting
+ * a setting from a previous transaction.
+ */
+export interface Identity {
+  userId?: string | null;
+  isAdmin?: boolean;
+}
+
+export const IDENTITY_SQL =
+  "select set_config('app.user_id', $1, true), set_config('app.is_admin', $2, true)";
+
+const identityParams = (id: Identity): [string, string] => [id.userId ?? '', id.isAdmin ? 'true' : 'false'];
+
+/**
+ * Run one query inside a transaction that first establishes the tenant
+ * identity. The identity and the protected statement are in the same
+ * transaction; this is required for RLS policies.
+ */
+export async function sqlAs<T = Row>(
+  env: Env, identity: Identity, query: string, params: unknown[] = [],
+): Promise<T[]> {
+  const q = db(env);
+  const results = await q.transaction((txn) => [
+    txn.query(IDENTITY_SQL, identityParams(identity)),
+    txn.query(query, params),
+  ]);
+  return (results[1] ?? []) as T[];
+}
+
+/** Same as sqlAs, returning at most one row. */
+export async function oneAs<T = Row>(
+  env: Env, identity: Identity, query: string, params: unknown[] = [],
+): Promise<T | null> {
+  const rows = await sqlAs<T>(env, identity, query, params);
+  return rows[0] ?? null;
+}
+
+/**
  * Shared rate limit (public.fonix_rate_limit, one atomic row per bucket).
  * Returns true when the caller is over the limit. If the database is
  * unavailable it degrades to the isolate-local counter instead of failing open.
@@ -67,8 +111,7 @@ export async function logAuthEvent(env: Env, e: AuthEvent): Promise<void> {
   try {
     await sql(
       env,
-      `insert into public.auth_events (event, user_id, email, device_id, ip, user_agent, detail)
-       values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      'select public.fonix_log_auth_event($1, $2, $3, $4, $5, $6, $7::jsonb)',
       [e.event, e.userId ?? null, e.email ?? null, e.deviceId ?? null, e.ip ?? null, (e.userAgent || '').slice(0, 200) || null,
         e.detail ? JSON.stringify(e.detail) : null],
     );

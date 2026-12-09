@@ -7,7 +7,7 @@
 
 import { b64url, hex, type Env } from './http';
 import { getAuthSession, neonAuthCookies, type AuthUser } from './auth';
-import { one, sql } from './neon';
+import { one, sql, sqlAs } from './neon';
 
 export interface Session {
   user: AuthUser;
@@ -55,18 +55,11 @@ export async function sha256Hex(value: string): Promise<string> {
 export async function getBearerSession(req: Request, env: Env): Promise<Session | null> {
   const m = /^Bearer\s+([A-Za-z0-9._-]{20,4096})$/.exec(req.headers.get('authorization') || '');
   if (!m) return null;
+  // The token lookup runs before the user id is known, so it is a narrowly
+  // scoped SECURITY DEFINER function that returns only this token's profile.
   const row = await one<{ id: string; email: string; display_name: string | null; avatar_url: string | null }>(
     env,
-    `with s as (
-       update public.device_sessions set last_used_at = now()
-        where token_hash = $1 and revoked_at is null
-          and (expires_at is null or expires_at > now())
-          -- a token rotated moments ago may finish the request that rotated it
-          and (rotated_at is null or rotated_at > now() - interval '5 minutes')
-        returning user_id
-     )
-     select p.id, p.email, p.display_name, p.avatar_url
-       from s join public.profiles p on p.id = s.user_id`,
+    'select id, email, display_name, avatar_url from public.fonix_touch_device_session($1)',
     [await sha256Hex(m[1])],
   );
   if (!row) return null;
@@ -79,8 +72,9 @@ export async function getBearerSession(req: Request, env: Env): Promise<Session 
 
 /** Mirror a Neon Auth user into public.profiles (the app schema's identity row). */
 export async function syncProfile(env: Env, user: AuthUser): Promise<void> {
-  await sql(
+  await sqlAs(
     env,
+    { userId: user.id },
     `insert into public.profiles (id, email, display_name, avatar_url, last_sign_in_at)
      values ($1, $2, $3, $4, now())
      on conflict (id) do update set
@@ -95,8 +89,9 @@ export async function syncProfile(env: Env, user: AuthUser): Promise<void> {
 /** Mint a long-lived device token for the desktop app; only its hash is stored. */
 export async function createDeviceToken(env: Env, userId: string, deviceName: string | null): Promise<string> {
   const token = `fnxd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-  await sql(
+  await sqlAs(
     env,
+    { userId },
     "insert into public.device_sessions (user_id, token_hash, device_name, expires_at) values ($1, $2, $3, now() + interval '365 days')",
     [userId, await sha256Hex(token), deviceName],
   );
@@ -107,28 +102,21 @@ export async function createDeviceToken(env: Env, userId: string, deviceName: st
  * Rotate a device token: the old one is marked rotated (5 minute grace) and a
  * new one is issued for the same user/device. Returns the new token, or null
  * when the old token is expired, revoked or already rotated (replay).
+ *
+ * Rotation happens before the new identity is known for the request that
+ * presents only the old token, so possession of the hash is the authorisation
+ * and the operation is a SECURITY DEFINER function (single atomic statement).
  */
 export async function rotateDeviceToken(env: Env, token: string, deviceName: string | null): Promise<string | null> {
   const next = `fnxd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-  const row = await one<{ id: string }>(
+  const row = await one<{ id: string | null }>(
     env,
-    `with old as (
-       update public.device_sessions set rotated_at = now()
-        where token_hash = $1 and revoked_at is null and rotated_at is null
-          and (expires_at is null or expires_at > now())
-        returning id, user_id, device_name
-     )
-     insert into public.device_sessions (user_id, token_hash, device_name, expires_at, rotated_from)
-     select o.user_id, $2, coalesce($3, o.device_name), now() + interval '365 days', o.id
-       from old o
-     returning id`,
+    'select public.fonix_rotate_device_session($1, $2, $3) as id',
     [await sha256Hex(token), await sha256Hex(next), deviceName],
   );
-  return row ? next : null;
+  return row?.id ? next : null;
 }
 
 export async function revokeDeviceToken(env: Env, token: string): Promise<void> {
-  await sql(env, 'update public.device_sessions set revoked_at = now() where token_hash = $1 and revoked_at is null', [
-    await sha256Hex(token),
-  ]);
+  await sql(env, 'select public.fonix_revoke_device_session($1)', [await sha256Hex(token)]);
 }

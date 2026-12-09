@@ -10,7 +10,7 @@
 
 import { clientIp, fail, isSameSiteRequest, json, readJson, type Env } from '../lib/http';
 import { getBearerSession, getSession, type Session } from '../lib/session';
-import { one, rateLimit } from '../lib/neon';
+import { oneAs, rateLimit } from '../lib/neon';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -33,10 +33,10 @@ const HTTP_FOR_CODE: Record<string, number> = { invalid_key: 404, key_in_use: 40
  * Call one of the licence SQL functions. `status: 404` keeps the old
  * "not deployed yet" meaning when the function is missing.
  */
-async function licenseFn(env: Env, fn: string, args: unknown[]): Promise<{ ok: boolean; o: Obj | null; status: number }> {
+async function licenseFn(env: Env, userId: string, fn: string, args: unknown[]): Promise<{ ok: boolean; o: Obj | null; status: number }> {
   const params = args.map((_, i) => `$${i + 1}`).join(', ');
   try {
-    const row = await one<{ o: unknown }>(env, `select public.${fn}(${params}) as o`, args);
+    const row = await oneAs<{ o: unknown }>(env, { userId }, `select public.${fn}(${params}) as o`, args);
     return { ok: true, o: isObj(row?.o) ? row!.o as Obj : null, status: 200 };
   } catch (e) {
     const code = String((e as { code?: string })?.code || '');
@@ -83,7 +83,7 @@ export const REQUEST_MESSAGES: Record<string, string> = {
 };
 
 async function licenseRequestStatus(env: Env, userId: string): Promise<LicenseRequestState | null> {
-  const r = await licenseFn(env, 'fonix_request_status', [userId]);
+  const r = await licenseFn(env, userId, 'fonix_request_status', [userId]);
   if (r.status === 404) {
     return {
       available: false, canRequest: false, lastRequestAt: null, nextRequestAt: null,
@@ -105,7 +105,7 @@ async function licenseRequestStatus(env: Env, userId: string): Promise<LicenseRe
 }
 
 export async function licenseStatus(env: Env, userId: string, deviceId: string): Promise<LicenseState | null> {
-  const r = await licenseFn(env, 'fonix_license_status', [userId, deviceId]);
+  const r = await licenseFn(env, userId, 'fonix_license_status', [userId, deviceId]);
   if (r.status === 404) {
     return { available: false, active: false, plan: null, deviceMatch: false, keyHint: null, keyValue: null, deviceName: null, expiresAt: null, daysLeft: null, durationDays: null, expired: false };
   }
@@ -173,7 +173,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
     const note = (typeof b?.note === 'string' ? b.note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() : '').slice(0, 600);
     if (!DEVICE_RE.test(deviceId)) return done(json({ ok: false, code: 'bad_device', message: REQUEST_MESSAGES.bad_device }, 400), s);
 
-    const r = await licenseFn(env, 'fonix_request_license', [s.user.id, deviceId, note || null]);
+    const r = await licenseFn(env, s.user.id, 'fonix_request_license', [s.user.id, deviceId, note || null]);
     if (r.status === 404) return done(fail(503, 'license_unavailable', 'License requests are not set up yet.'), s);
     const o = r.o;
     if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not save your request right now. Try again shortly.'), s);
@@ -230,7 +230,7 @@ export async function handleLicense(req: Request, env: Env, url: URL): Promise<R
   if (!KEY_RE.test(key)) return done(json({ ok: false, code: 'invalid_key', message: LICENSE_MESSAGES.invalid_key }, 400), s);
   if (!DEVICE_RE.test(deviceId)) return done(fail(400, 'bad_request', 'deviceId is missing or not valid.'), s);
 
-  const r = await licenseFn(env, 'fonix_activate_license', [s.user.id, key, deviceId, deviceName || null]);
+  const r = await licenseFn(env, s.user.id, 'fonix_activate_license', [s.user.id, key, deviceId, deviceName || null]);
   if (r.status === 404) return done(fail(503, 'license_unavailable', 'Licensing is not set up yet.'), s);
   const o = r.o;
   if (!r.ok || !o) return done(fail(502, 'license_unavailable', 'Could not activate right now. Try again shortly.'), s);
